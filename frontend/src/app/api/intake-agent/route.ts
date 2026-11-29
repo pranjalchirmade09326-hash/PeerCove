@@ -12,36 +12,73 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthToken } from "@/modules/server/auth/jwt-token";
 
-function buildContextualFallback(message: string): string {
+const CRISIS_REGEX =
+  /\b(suicide|kill myself|end my life|want to die|hang myself|overdose|self[- ]harm|hurt myself|jaan de dung[ai]|mar jaa?na chaht[ai] hoon|khudkushi|aatmhatya|atmahatya)\b/i;
+
+function buildContextualFallback(message: string): { text: string; isCrisis: boolean; activeTier: number } {
+  if (CRISIS_REGEX.test(message)) {
+    return {
+      text: "🚨 Immediate Support is Available (24/7 & Confidential)\n• Tele-MANAS: Call 14416\n• Emergency: Dial 112 or 988",
+      isCrisis: true,
+      activeTier: 3,
+    };
+  }
   const lower = message.toLowerCase();
   if (lower.includes("breath") || lower.includes("4-7-8") || lower.includes("ground")) {
-    return "Let's do a gentle 4-7-8 grounding breath together:\n\n1. **Inhale quietly** through your nose for **4 seconds**.\n2. **Hold gently** for **7 seconds**.\n3. **Exhale slowly** through your mouth for **8 seconds**.\n\nNotice your shoulders dropping a little. Would you like to do another round or talk through what's weighing on you?";
+    return {
+      text: "Let's do a gentle 4-7-8 grounding breath together:\n\n1. **Inhale quietly** through your nose for **4 seconds**.\n2. **Hold gently** for **7 seconds**.\n3. **Exhale slowly** through your mouth for **8 seconds**.\n\nNotice your shoulders dropping a little. Would you like to do another round or talk through what's weighing on you?",
+      isCrisis: false,
+      activeTier: 1,
+    };
   }
   if (lower.includes("sleep") || lower.includes("insomnia") || lower.includes("night") || lower.includes("tired")) {
-    return "Disrupted sleep and racing thoughts at night can feel exhausting. Let's take a moment to unpack what's keeping your mind active — is it work stress, emotional overwhelm, or physical tension? You can also connect with a verified Peer Listener if you'd like to talk it through.";
+    return {
+      text: "Disrupted sleep and racing thoughts at night can feel exhausting. Let's take a moment to unpack what's keeping your mind active — is it work stress, emotional overwhelm, or physical tension? You can also connect with a verified Peer Listener if you'd like to talk it through.",
+      isCrisis: false,
+      activeTier: 1,
+    };
   }
   if (lower.includes("anxious") || lower.includes("anxiety") || lower.includes("stress") || lower.includes("burnout") || lower.includes("overwhelm")) {
-    return "I hear how heavy that stress and overwhelm feel right now. You don't have to carry it all at once. Tell me what feels most pressing today, or we can schedule a 1-on-1 session with a verified Peer Listener whenever you're ready.";
+    return {
+      text: "I hear how heavy that stress and overwhelm feel right now. You don't have to carry it all at once. Tell me what feels most pressing today, or we can schedule a 1-on-1 session with a verified Peer Listener whenever you're ready.",
+      isCrisis: false,
+      activeTier: 1,
+    };
   }
   if (lower.includes("listener") || lower.includes("peer") || lower.includes("schedule") || lower.includes("book") || lower.includes("session")) {
-    return "I can help you connect with a verified Peer Listener or schedule a support session. Click **Schedule Session** above or the booking button below to pick a format (Video, Voice, or Text Chat) and time that works for you.";
+    return {
+      text: "I can help you connect with a verified Peer Listener or schedule a support session. Click **Schedule Session** above or the booking button below to pick a format (Video, Voice, or Text Chat) and time that works for you.",
+      isCrisis: false,
+      activeTier: 2,
+    };
   }
-  return "Thank you for sharing that with me. Take a slow, gentle breath — I am listening attentively, and this is a safe, private space. What feels most important for you to explore right now?";
+  return {
+    text: "Thank you for sharing that with me. Take a slow, gentle breath — I am listening attentively, and this is a safe, private space. What feels most important for you to explore right now?",
+    isCrisis: false,
+    activeTier: 1,
+  };
 }
 
-function createSseFallbackResponse(text: string, sessionId?: string) {
-  const fallbackDelta = JSON.stringify({ type: "text_delta", data: { content: text } });
+function createSseFallbackResponse(
+  fallback: { text: string; isCrisis: boolean; activeTier: number },
+  sessionId?: string,
+) {
+  const resolvedSessionId = sessionId || `fallback-${Date.now()}`;
+  const fallbackDelta = JSON.stringify({ type: "text_delta", data: { content: fallback.text } });
   const fallbackEnd = JSON.stringify({
     type: "agent_end",
-    session_id: sessionId || `fallback-${Date.now()}`,
-    is_crisis: false,
-    active_tier: 1,
+    session_id: resolvedSessionId,
+    is_crisis: fallback.isCrisis,
+    active_tier: fallback.activeTier,
   });
   const sseFallback = `data: ${fallbackDelta}\n\ndata: ${fallbackEnd}\n\n`;
   return new NextResponse(sseFallback, {
     headers: {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache",
+      "X-Session-Id": resolvedSessionId,
+      "X-Is-Crisis": String(fallback.isCrisis),
+      "X-Active-Tier": String(fallback.activeTier),
     },
   });
 }
@@ -57,7 +94,8 @@ export async function POST(req: NextRequest) {
   try {
     body = await req.json();
     const token = await getAuthToken().catch(() => null);
-    const agentUrl = process.env.INTAKE_AGENT_URL;
+    const rawAgentUrl = process.env.INTAKE_AGENT_URL;
+    const agentUrl = rawAgentUrl ? rawAgentUrl.replace("localhost", "127.0.0.1") : undefined;
 
     if (!agentUrl) {
       return createSseFallbackResponse(
@@ -77,6 +115,7 @@ export async function POST(req: NextRequest) {
       method: "POST",
       headers,
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15000),
     });
 
     if (!upstream.ok) {

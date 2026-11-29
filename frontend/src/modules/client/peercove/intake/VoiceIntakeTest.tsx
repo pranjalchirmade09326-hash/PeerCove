@@ -55,9 +55,10 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import { toast } from "sonner";
 import { nanoid } from "nanoid";
-import { Bot, Loader2, Mic, MicOff, RotateCcw } from "lucide-react";
+import { Bot, Loader2, Mic, MicOff, PhoneCall, RotateCcw, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { completePeerCoveIntakeAction } from "@/modules/server/presentation/actions/peercove-intake.actions";
+import { AppLogo } from "@/modules/client/shared/components/AppLogo";
 import { ConversationChat, type ChatMessage } from "./ConversationChat";
 import { IntakeCompleteModal } from "./IntakeCompleteModal";
 
@@ -314,6 +315,8 @@ export function VoiceIntakeTest({
   const [endingPhase, setEndingPhase] = useState<EndingPhase>("idle");
   const [showModal, setShowModal] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
+  const isMutedRef = useRef(false);
+  const [crisisDetected, setCrisisDetected] = useState(false);
 
   // WebSocket
   const wsRef = useRef<WebSocket | null>(null);
@@ -526,6 +529,8 @@ export function VoiceIntakeTest({
     setLiveTranscript("");
     setLiveRole(null);
     setIsMuted(false);
+    isMutedRef.current = false;
+    setCrisisDetected(false);
     setStatus("connecting");
     setAgentPhase("idle");
 
@@ -564,6 +569,10 @@ export function VoiceIntakeTest({
         if (browserFallbackActiveRef.current) return;
         browserFallbackActiveRef.current = true;
         wsRef.current = null;
+        if (playbackCtxRef.current && playbackCtxRef.current.state !== "closed") {
+          void playbackCtxRef.current.close();
+          playbackCtxRef.current = null;
+        }
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
@@ -601,6 +610,13 @@ export function VoiceIntakeTest({
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         rec.onresult = async (event: any) => {
+          if (
+            isMutedRef.current ||
+            agentPhaseRef.current === "speaking" ||
+            agentPhaseRef.current === "greeting"
+          ) {
+            return;
+          }
           let interim = "";
           let final = "";
           for (let i = event.resultIndex; i < event.results.length; i++) {
@@ -654,8 +670,13 @@ export function VoiceIntakeTest({
                       const parsed = JSON.parse(trimmed);
                       if (parsed.type === "text_delta" && parsed.data?.content) {
                         replyText += parsed.data.content;
-                      } else if (parsed.type === "agent_end" && parsed.session_id) {
-                        fallbackSessionIdRef.current = parsed.session_id;
+                      } else if (parsed.type === "agent_end") {
+                        if (parsed.session_id) {
+                          fallbackSessionIdRef.current = parsed.session_id;
+                        }
+                        if (parsed.is_crisis) {
+                          setCrisisDetected(true);
+                        }
                       }
                     } catch {
                       // ignore non-JSON SSE lines
@@ -724,7 +745,8 @@ export function VoiceIntakeTest({
           mediaStreamRef.current = stream;
           console.log("[VoiceIntakeTest] mic access granted with echo cancellation");
 
-          // 4b. Optional browser SpeechRecognition for instant, real-time speech capture
+          // 4b. Optional browser SpeechRecognition for live interim captions only
+          // (server VAD/STT transcribes the 16kHz PCM stream, avoiding duplicate turns).
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
           if (SpeechRecognition) {
@@ -735,13 +757,17 @@ export function VoiceIntakeTest({
               rec.lang = "hi-IN"; // Supports Hindi, Hinglish, and English
               // eslint-disable-next-line @typescript-eslint/no-explicit-any
               rec.onresult = (event: any) => {
+                if (
+                  isMutedRef.current ||
+                  agentPhaseRef.current === "speaking" ||
+                  agentPhaseRef.current === "greeting"
+                ) {
+                  return;
+                }
                 let interim = "";
-                let final = "";
                 for (let i = event.resultIndex; i < event.results.length; i++) {
                   const res = event.results[i];
-                  if (res.isFinal) {
-                    final += res[0].transcript;
-                  } else {
+                  if (!res.isFinal) {
                     interim += res[0].transcript;
                   }
                 }
@@ -749,15 +775,6 @@ export function VoiceIntakeTest({
                   pendingUserTranscriptRef.current = interim.trim();
                   setLiveTranscript(interim.trim());
                   setLiveRole("user");
-                }
-                if (final.trim()) {
-                  console.log("[VoiceIntakeTest] Browser STT final transcript:", final.trim());
-                  pendingUserTranscriptRef.current = final.trim();
-                  setLiveTranscript(final.trim());
-                  setLiveRole("user");
-                  if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                    wsRef.current.send(JSON.stringify({ type: "user_speech", text: final.trim() }));
-                  }
                 }
               };
               // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -909,9 +926,8 @@ export function VoiceIntakeTest({
           }
 
           if (data.type === "text" && data.text) {
-            console.log("[VoiceIntakeTest] text (agent):", data.text.slice(0, 100));
             if (data.is_crisis) {
-              console.warn("[VoiceIntakeTest] Crisis assistance active for voice turn");
+              setCrisisDetected(true);
             }
             flushPendingUserTranscript();
             pendingAssistantTextRef.current = "";
@@ -1021,6 +1037,7 @@ export function VoiceIntakeTest({
     stream.getAudioTracks().forEach((track) => {
       track.enabled = !nextMuted;
     });
+    isMutedRef.current = nextMuted;
     setIsMuted(nextMuted);
   }, [isMuted]);
 
@@ -1079,19 +1096,35 @@ export function VoiceIntakeTest({
       <div className="flex flex-col gap-3 w-full overflow-hidden h-[calc(100dvh-132px)]">
         {/* ── Header ── */}
         <div className="flex items-center gap-3 px-4 py-3 rounded-2xl border bg-card shadow-sm">
-          <div
-            className={`bg-primary/10 rounded-full p-2 shrink-0 ${isConnected ? "animate-pulse" : ""}`}
-          >
-            <Bot className="size-5 text-primary" />
+          <div className={`shrink-0 ${isConnected ? "animate-pulse" : ""}`}>
+            <AppLogo size={36} className="size-9" />
           </div>
           <div className="flex-1 min-w-0">
-            <p className="font-semibold text-sm">Pre-Visit Intake Bot</p>
+            <p className="font-semibold text-sm">PeerCove Voice Sanctuary</p>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <span className={`size-2 rounded-full ${statusDotClass}`} />
             <span className="text-xs text-muted-foreground">{statusLabel}</span>
           </div>
         </div>
+
+        {crisisDetected && (
+          <div className="rounded-2xl border border-rose-500/40 bg-rose-50 dark:bg-rose-950/30 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-950 dark:text-rose-100">
+            <div className="flex items-center gap-2 font-medium">
+              <ShieldAlert className="size-4 text-rose-600 shrink-0" />
+              <span>
+                24/7 Immediate Crisis Support: Tele-MANAS <strong>14416</strong> · Emergency <strong>112</strong> / <strong>988</strong>
+              </span>
+            </div>
+            <a
+              href="tel:14416"
+              className="inline-flex items-center gap-1 rounded-xl bg-rose-600 px-3 py-1 font-semibold text-white hover:bg-rose-700"
+            >
+              <PhoneCall className="size-3.5" />
+              Call 14416
+            </a>
+          </div>
+        )}
 
         {/* ── Conversation thread ── */}
         <ConversationChat

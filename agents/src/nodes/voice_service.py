@@ -8,6 +8,8 @@ import logging
 import httpx
 from typing import Dict, Any, Optional
 
+from src.nodes.llm_client import is_configured_secret
+
 logger = logging.getLogger("peercove.voice")
 
 SARVAM_API_KEY = os.getenv("SARVAM_API_KEY", "")
@@ -15,7 +17,8 @@ SARVAM_TTS_URL = "https://api.sarvam.ai/text-to-speech"
 SARVAM_STT_URL = "https://api.sarvam.ai/speech-to-text"
 
 def get_sarvam_key() -> str:
-    return os.getenv("SARVAM_API_KEY", "").strip() or SARVAM_API_KEY.strip()
+    candidate = os.getenv("SARVAM_API_KEY", "").strip() or SARVAM_API_KEY.strip()
+    return candidate if is_configured_secret(candidate) else ""
 
 async def synthesize_speech(
     text: str,
@@ -29,7 +32,7 @@ async def synthesize_speech(
     Returns base64 encoded wav audio.
     """
     api_key = get_sarvam_key()
-    if not SARVAM_API_KEY and not api_key:
+    if not api_key:
         return {"status": "mock", "message": "SARVAM_API_KEY not configured", "audio_base64": None}
 
     headers = {

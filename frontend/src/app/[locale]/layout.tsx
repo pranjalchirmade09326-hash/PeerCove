@@ -23,8 +23,13 @@ export const metadata: Metadata = {
     "Stepped-care peer mental wellness platform with AI grounding companion, guided chat and LiveKit voice intake, trained Peer Listener rooms, and <2ms Crisis Sentinel guardrails.",
   applicationName: "PeerCove",
   icons: {
-    icon: "/icon.svg",
-    apple: "/apple-icon",
+    icon: [
+      { url: "/favicon.ico", sizes: "any" },
+      { url: "/favicon.png", type: "image/png", sizes: "64x64" },
+      { url: "/peercove-logo.png", type: "image/png", sizes: "256x256" },
+    ],
+    shortcut: "/favicon.ico",
+    apple: "/apple-icon.png",
   },
   openGraph: {
     title: "PeerCove",

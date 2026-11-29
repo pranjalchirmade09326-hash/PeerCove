@@ -20,10 +20,11 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import { toast } from "sonner";
 import { nanoid } from "nanoid";
-import { Bot, Loader2, Send, Square } from "lucide-react";
+import { Bot, Loader2, PhoneCall, Send, ShieldAlert, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { completePeerCoveIntakeAction } from "@/modules/server/presentation/actions/peercove-intake.actions";
+import { AppLogo } from "@/modules/client/shared/components/AppLogo";
 import { ConversationChat, type ChatMessage } from "./ConversationChat";
 import { IntakeCompleteModal } from "./IntakeCompleteModal";
 
@@ -58,6 +59,7 @@ export function TextIntake({
   const [liveTranscript, setLiveTranscript] = useState("");
   const [endingPhase, setEndingPhase] = useState<"idle" | "saving">("idle");
   const [showModal, setShowModal] = useState(false);
+  const [crisisDetected, setCrisisDetected] = useState(false);
 
   // AI agent session id — null until the first response sets it
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -89,6 +91,8 @@ export function TextIntake({
       sessionId?: string;
       isCrisis?: boolean;
       activeTier?: number;
+      sagaStatus?: string;
+      matchedListenerName?: string;
       errorMessage?: string;
       conversationEnded?: boolean;
     } => {
@@ -122,6 +126,8 @@ export function TextIntake({
             sessionId: parsed.session_id,
             isCrisis: Boolean(parsed.is_crisis),
             activeTier: typeof parsed.active_tier === "number" ? parsed.active_tier : undefined,
+            sagaStatus: parsed.saga_status,
+            matchedListenerName: parsed.matched_listener_name,
           };
         if (type === "error")
           return {
@@ -268,7 +274,14 @@ export function TextIntake({
             setSessionId(result.sessionId);
           }
           if (result.isCrisis) {
-            console.warn("[TextIntake] Crisis response received from agent.");
+            setCrisisDetected(true);
+          }
+          if (result.sagaStatus === "AWAITING_HUMAN_ACCEPTANCE") {
+            toast.info("Peer Listener Match Initiated", {
+              description: result.matchedListenerName
+                ? `${result.matchedListenerName} notified — awaiting listener acceptance.`
+                : "Awaiting peer listener acceptance.",
+            });
           }
           if (result.errorMessage) {
             toast.error(result.errorMessage);
@@ -290,7 +303,7 @@ export function TextIntake({
           setSessionId(result.sessionId);
         }
         if (result.isCrisis) {
-          console.warn("[TextIntake] Crisis response received from agent.");
+          setCrisisDetected(true);
         }
         if (result.errorMessage) {
           toast.error(result.errorMessage);
@@ -393,13 +406,11 @@ export function TextIntake({
       <div className="flex flex-col gap-3 w-full overflow-hidden h-[calc(100dvh-132px)]">
         {/* ── Header ── */}
         <div className="flex items-center gap-3 px-4 py-3 rounded-2xl border bg-card shadow-sm">
-          <div
-            className={`bg-primary/10 rounded-full p-2 shrink-0 ${isStreaming ? "animate-pulse" : ""}`}
-          >
-            <Bot className="size-5 text-primary" />
+          <div className={`shrink-0 ${isStreaming ? "animate-pulse" : ""}`}>
+            <AppLogo size={36} className="size-9" />
           </div>
           <div className="flex-1 min-w-0">
-            <p className="font-semibold text-sm">Pre-Visit Intake Bot</p>
+            <p className="font-semibold text-sm">PeerCove Guided Intake</p>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <span
@@ -410,6 +421,24 @@ export function TextIntake({
             </span>
           </div>
         </div>
+
+        {crisisDetected && (
+          <div className="rounded-2xl border border-rose-500/40 bg-rose-50 dark:bg-rose-950/30 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-950 dark:text-rose-100">
+            <div className="flex items-center gap-2 font-medium">
+              <ShieldAlert className="size-4 text-rose-600 shrink-0" />
+              <span>
+                24/7 Immediate Crisis Support: Tele-MANAS <strong>14416</strong> · Emergency <strong>112</strong> / <strong>988</strong>
+              </span>
+            </div>
+            <a
+              href="tel:14416"
+              className="inline-flex items-center gap-1 rounded-xl bg-rose-600 px-3 py-1 font-semibold text-white hover:bg-rose-700"
+            >
+              <PhoneCall className="size-3.5" />
+              Call 14416
+            </a>
+          </div>
+        )}
 
         {/* ── Conversation thread ── */}
         <ConversationChat

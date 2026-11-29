@@ -1,4 +1,6 @@
 import { ImageResponse } from "next/og";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 
 export const alt = "PeerCove — Stepped-Care Peer Mental Wellness & Guided Support";
 
@@ -10,6 +12,11 @@ export const size = {
 export const contentType = "image/png";
 
 export default function OpenGraphImage() {
+  const logoBase64 = readFileSync(
+    path.join(process.cwd(), "public", "peercove-logo.png")
+  ).toString("base64");
+  const logoSrc = `data:image/png;base64,${logoBase64}`;
+
   return new ImageResponse(
     (
       <div
@@ -24,7 +31,7 @@ export default function OpenGraphImage() {
           color: "#F7FAF8",
         }}
       >
-        {/* Top brand lockup matching icon.svg & apple-icon.tsx */}
+        {/* Top brand lockup matching icon.png & apple-icon.png */}
         <div
           style={{
             display: "flex",
@@ -37,19 +44,15 @@ export default function OpenGraphImage() {
               width: 72,
               height: 72,
               borderRadius: 22,
-              backgroundColor: "#E8F4EE",
+              backgroundColor: "#FFFFFF",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
+              overflow: "hidden",
             }}
           >
-            <svg width="48" height="48" viewBox="0 0 48 48" fill="none">
-              <path
-                d="M24 10.5c-1.6 5.7-5.8 9.9-11.5 11.5 5.7 1.6 9.9 5.8 11.5 11.5 1.6-5.7 5.8-9.9 11.5-11.5-5.7-1.6-9.9-5.8-11.5-11.5Z"
-                fill="#236B54"
-              />
-              <circle cx="24" cy="23" r="3.2" fill="#F7FAF8" />
-            </svg>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={logoSrc} width={64} height={64} alt="PeerCove" />
           </div>
           <div
             style={{

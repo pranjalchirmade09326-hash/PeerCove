@@ -47,9 +47,9 @@ function toWsUrl(httpUrl: string, patientContext: string | null): string {
  */
 export async function GET(req: NextRequest) {
   try {
-    const agentUrl = process.env.INTAKE_VOICE_AGENT_URL || "http://127.0.0.1:8018";
+    const agentUrl = (process.env.INTAKE_VOICE_AGENT_URL || "http://127.0.0.1:8018").replace("localhost", "127.0.0.1");
     const patientContext = req.nextUrl.searchParams.get("patient_context");
-    const token = await getAuthToken().catch(() => "local-demo-token");
+    const token = await getAuthToken().catch(() => "dev-jwt-token");
     const wsUrl = toWsUrl(agentUrl, patientContext);
 
     return NextResponse.json({ token, wsUrl });

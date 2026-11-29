@@ -14,15 +14,28 @@ from src.observability.metrics import TOKEN_USAGE_COUNTER
 # Ensure .env is dynamically loaded from agents root
 AGENTS_ROOT = Path(__file__).resolve().parent.parent.parent
 
+def is_configured_secret(value: str) -> bool:
+    """Returns True only when an API key is non-empty and not a template placeholder."""
+    cleaned = (value or "").strip()
+    if not cleaned:
+        return False
+    lower = cleaned.lower()
+    return not (
+        lower.startswith("replace-with-")
+        or lower.startswith("your_")
+        or lower.startswith("your-")
+        or "placeholder" in lower
+    )
+
+
 def get_api_key() -> str:
     """Dynamically reads the most up-to-date API key from environment / .env."""
     load_dotenv(AGENTS_ROOT / ".env", override=True)
-    return (
-        os.getenv("GOOGLE_API_KEY") or 
-        os.getenv("API_KEY") or 
-        os.getenv("GEMINI_API_KEY") or 
-        ""
-    ).strip()
+    for env_name in ("GOOGLE_API_KEY", "API_KEY", "GEMINI_API_KEY"):
+        candidate = (os.getenv(env_name) or "").strip()
+        if is_configured_secret(candidate):
+            return candidate
+    return ""
 
 def invoke_gemini_chat(
     system_prompt: str,

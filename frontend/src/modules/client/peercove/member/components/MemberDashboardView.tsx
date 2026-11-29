@@ -20,6 +20,7 @@
 import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { Link } from "@/i18n/navigation";
 import { useSession } from "@/modules/client/auth/betterauth/auth-client";
+import { AppLogo } from "@/modules/client/shared/components/AppLogo";
 import {
   ArrowRight,
   BadgeCheck,
@@ -807,32 +808,24 @@ export function MemberDashboardView({
         }
       }
     } catch {
-      // High-quality contextual fallback
+      // Non-clinical stepped-care contextual fallback
       let fallbackReply = "Thank you for sharing this with me. Take a gentle breath. I am listening, and you don't have to navigate this alone.";
       const lower = textToSend.toLowerCase();
-      if (
-        lower.includes("headache") ||
-        lower.includes("head") ||
-        lower.includes("neck") ||
-        lower.includes("tension") ||
-        lower.includes("pain") ||
-        lower.includes("symptom") ||
-        lower.includes("appointment") ||
-        lower.includes("doctor") ||
-        lower.includes("anxious") ||
-        lower.includes("stress") ||
-        lower.includes("tired") ||
-        lower.includes("fatigue") ||
-        lower.includes("sleep") ||
-        lower.includes("fever")
-      ) {
-        fallbackReply = `📋 **Clinical Symptoms Collected:**\n• **Chief Complaint:** Bilateral tension-type headache (3-day history)\n• **Associated Symptoms:** Neck muscle stiffness, situational fatigue & anxiety\n• **Severity / Impact:** Moderate, aggravated by prolonged screen time & workplace stress\n• **Triage Classification:** Non-emergency clinical evaluation\n\n👨‍⚕️ **Recommended Specialist:** Dr. Vikram Sen (Licensed Clinical Specialist — Neurology & Stress)\n\nThe intake chatbot has captured all your symptoms. Based on your symptoms, I have set up an appointment recommendation with Dr. Vikram Sen. Please choose if you prefer a **Virtual Meet** or an **In-Person Consultation** for **May 11th** using the button below.`;
-      } else if (lower.includes("breath") || lower.includes("4-7-8") || lower.includes("ground")) {
+      if (lower.includes("breath") || lower.includes("4-7-8") || lower.includes("ground")) {
         fallbackReply = "Let's do a gentle 4-7-8 somatic breathing exercise together:\n\n1. **Inhale quietly** through your nose for **4 seconds**.\n2. **Hold your breath** gently for **7 seconds**.\n3. **Exhale completely** through your mouth with a soft whoosh for **8 seconds**.\n\nNotice the tension melting from your shoulders. Would you like to repeat another round, or reflect on what brought you here?";
       } else if (lower.includes("mood")) {
         fallbackReply = "Checking in with your emotional pulse is a wonderful act of self-care. You can log your mood using the **'Check-in Mood'** button at the top, and it will be encrypted in your private wellbeing records in PostgreSQL.";
-      } else if (lower.includes("listener") || lower.includes("peer") || lower.includes("human")) {
-        fallbackReply = "I can connect you with Dr. Vikram Sen or a verified peer listener! You can click **'Schedule Session'** to book an In-Person or Virtual Meet for May 11th.";
+      } else if (lower.includes("listener") || lower.includes("peer") || lower.includes("human") || lower.includes("schedule")) {
+        fallbackReply = "I can help connect you with a verified Peer Listener or schedule a support session. Click **'Schedule Session'** above to pick Video, Voice, or Text Chat whenever you're ready.";
+      } else if (
+        lower.includes("anxious") ||
+        lower.includes("stress") ||
+        lower.includes("overwhelm") ||
+        lower.includes("sleep") ||
+        lower.includes("tired") ||
+        lower.includes("burnout")
+      ) {
+        fallbackReply = "I hear how heavy that stress and exhaustion feel right now. You don't have to carry it all at once — we can try a 4-7-8 grounding breath, log a private reflection, or connect you with a Peer Listener whenever you'd like.";
       }
 
       setChatMessages((prev) =>
@@ -1094,9 +1087,7 @@ export function MemberDashboardView({
               <div className="h-5 w-px bg-border/60 hidden sm:block" />
 
               <div className="flex items-center gap-2.5">
-                <div className="size-8 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                  <Sparkles className="size-4" />
-                </div>
+                <AppLogo size={32} className="size-8 shadow-xs" />
                 <div>
                   <div className="flex items-center gap-2">
                     <h2 className="text-sm font-bold text-foreground">
@@ -1237,9 +1228,7 @@ export function MemberDashboardView({
                 {/* Welcoming Hero Banner when message count is low */}
                 {chatMessages.length <= 1 && (
                   <div className="text-center py-3 sm:py-5 max-w-xl mx-auto space-y-2.5">
-                    <div className="size-11 rounded-2xl bg-gradient-to-tr from-emerald-500 to-teal-600 text-white flex items-center justify-center mx-auto shadow-md">
-                      <Sparkles className="size-5" />
-                    </div>
+                    <AppLogo size={48} className="mx-auto shadow-md" />
                     <h2 className="text-lg sm:text-2xl font-bold font-serif text-foreground">
                       Member Sanctuary Companion
                     </h2>

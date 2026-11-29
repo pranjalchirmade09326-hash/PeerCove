@@ -172,10 +172,17 @@ async def intake_stream_endpoint(req: IntakeRequest, authorization: Optional[str
     history = SESSION_MEMORIES.get(sess_id, [])
     history.append({"role": "user", "content": req.message})
 
+    # If the LangGraph checkpointer already holds turns for this thread_id, pass only
+    # the new user message because MindSpaceAgentState.messages uses operator.add.
+    config = {"configurable": {"thread_id": sess_id}}
+    existing_snapshot = orchestrator_app.get_state(config)
+    has_checkpoint = bool(existing_snapshot and existing_snapshot.values and existing_snapshot.values.get("messages"))
+    turn_messages = [{"role": "user", "content": req.message}] if has_checkpoint else list(history)
+
     initial_state = build_initial_state(
         session_id=sess_id,
         member_id=req.member_id or "member-sanctuary",
-        messages=list(history),
+        messages=turn_messages,
         auth_token=token,
     )
 
@@ -184,7 +191,7 @@ async def intake_stream_endpoint(req: IntakeRequest, authorization: Optional[str
         final_state = await asyncio.to_thread(
             orchestrator_app.invoke,
             initial_state,
-            {"configurable": {"thread_id": sess_id}},
+            config,
         )
         latest_reply = final_state["messages"][-1]
         reply_content = latest_reply.get("content", "I am holding space for you.")
@@ -206,9 +213,13 @@ async def intake_stream_endpoint(req: IntakeRequest, authorization: Optional[str
         safety_case_id = None
         triage_score = None
 
-    # Commit assistant response to session memory so subsequent turns have complete context
+    # Commit assistant response to session memory (bounded to 200 sessions)
     history.append({"role": "assistant", "content": reply_content})
     SESSION_MEMORIES[sess_id] = history[-20:]
+    if len(SESSION_MEMORIES) > 200:
+        oldest_key = next(iter(SESSION_MEMORIES))
+        if oldest_key != sess_id:
+            SESSION_MEMORIES.pop(oldest_key, None)
 
     async def sse_generator():
         try:
@@ -372,6 +383,7 @@ async def voice_websocket_endpoint(websocket: WebSocket):
     speech_confirm_frames = 0
     speech_detected = False
     ambient_noise = 80.0
+    last_text_turn_at = 0.0
 
     # Common single-syllable acoustic noise / false triggers to ignore
     NOISE_TOKENS = {"कि", "वाह", "आ", "जी", "हां", "हाँ", "uh", "um", "ah", "oh"}
@@ -379,7 +391,17 @@ async def voice_websocket_endpoint(websocket: WebSocket):
     try:
         while True:
             message = await websocket.receive()
+            now_ts = asyncio.get_event_loop().time()
             if "bytes" in message and message["bytes"]:
+                # Suppress echo pickup while AI TTS is speaking or right after a text frame turn
+                if now_ts < ai_speaking_until or (now_ts - last_text_turn_at) < 2.5:
+                    audio_buffer.clear()
+                    pre_speech_ring.clear()
+                    speech_detected = False
+                    speech_confirm_frames = 0
+                    silence_frames = 0
+                    continue
+
                 chunk = message["bytes"]
                 energy = calculate_energy(chunk)
 
@@ -484,7 +506,9 @@ async def voice_websocket_endpoint(websocket: WebSocket):
                             "type": "text",
                             "text": reply,
                             "audio": audio_b64,
-                            "is_crisis": is_crisis
+                            "is_crisis": is_crisis,
+                            "safety_case_id": final_state.get("safety_case_id") if "final_state" in locals() else None,
+                            "active_tier": int(final_state.get("active_tier", 1)) if "final_state" in locals() else 1,
                         })
                         await websocket.send_json({"type": "status", "status": "ready"})
             elif "text" in message and message["text"]:
@@ -492,6 +516,12 @@ async def voice_websocket_endpoint(websocket: WebSocket):
                     data = json.loads(message["text"])
                     user_text = data.get("text") or data.get("message")
                     if user_text:
+                        last_text_turn_at = asyncio.get_event_loop().time()
+                        audio_buffer.clear()
+                        pre_speech_ring.clear()
+                        speech_detected = False
+                        speech_confirm_frames = 0
+                        silence_frames = 0
                         await websocket.send_json({"type": "transcript", "text": user_text})
                         await websocket.send_json({"type": "status", "status": "thinking"})
 
@@ -525,12 +555,20 @@ async def voice_websocket_endpoint(websocket: WebSocket):
 
                         tts_result = await synthesize_speech(spoken_text)
                         audio_b64 = tts_result.get("audio_base64")
+                        if audio_b64:
+                            audio_raw_len = len(audio_b64) * 3 // 4 - 44
+                            audio_duration = max(2.0, min(6.0, audio_raw_len / 48000.0))
+                        else:
+                            audio_duration = max(2.0, min(5.0, len(reply.split()) * 0.35))
+                        ai_speaking_until = asyncio.get_event_loop().time() + audio_duration
 
                         await websocket.send_json({
                             "type": "text",
                             "text": reply,
                             "audio": audio_b64,
-                            "is_crisis": is_crisis
+                            "is_crisis": is_crisis,
+                            "safety_case_id": final_state.get("safety_case_id") if "final_state" in locals() else None,
+                            "active_tier": int(final_state.get("active_tier", 1)) if "final_state" in locals() else 1,
                         })
                         await websocket.send_json({"type": "status", "status": "ready"})
                 except Exception as e:

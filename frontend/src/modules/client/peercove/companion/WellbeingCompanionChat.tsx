@@ -197,6 +197,9 @@ export function WellbeingCompanionChat({
               if (parsed.session_id && !sessionId) {
                 setSessionId(parsed.session_id);
               }
+              if (parsed.is_crisis) {
+                setCrisisDetected(true);
+              }
             } else if (typeof parsed.content === "string") {
               accumulatedText += parsed.content;
             }
