@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createPeerCoveApiClient } from "@/modules/server/peercove/api-client";
+import { resumeAgentSaga } from "@/modules/server/peercove/agent-bridge";
 
 export const dynamic = "force-dynamic";
 
@@ -21,12 +22,22 @@ export async function POST(
 
   try {
     const { request, identity } = await createPeerCoveApiClient();
+    const listenerId = body.listener_id || identity?.id || "listener-peer";
+    const listenerName = body.listener_name || identity?.name || "Verified Peer Listener";
     const data = await request(`/api/v1/peer/match-requests/${id}/accept`, {
       method: "POST",
       body: JSON.stringify({
-        listener_id: body.listener_id || identity?.id,
+        listener_id: listenerId,
       }),
     });
+    const sessionId = body.session_id || data?.session_id;
+    if (sessionId) {
+      await resumeAgentSaga({
+        sessionId: String(sessionId),
+        listenerId: String(listenerId),
+        listenerName: String(listenerName),
+      }).catch(() => null);
+    }
     return NextResponse.json(data, { status: 200 });
   } catch (err: any) {
     const msg = String(err?.message || "");

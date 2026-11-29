@@ -1,6 +1,7 @@
 from typing import Dict, Any
-from src.state import PeerCoveAgentState
+from src.state import MindSpaceAgentState
 from src.nodes.llm_client import invoke_gemini_chat
+from src.observability.tracer import trace_agent_execution
 
 COMPANION_PROMPT = """
 You are the PeerCove AI Sanctuary Companion — a grounding, emotionally perceptive, and versatile companion for wellbeing and mental clarity.
@@ -26,9 +27,12 @@ Key Responsibilities:
    - Provide non-judgmental space and non-clinical grounding. Do not diagnose or prescribe medications.
 """
 
-def companion_node(state: PeerCoveAgentState) -> Dict[str, Any]:
+@trace_agent_execution("companion")
+def companion_node(state: MindSpaceAgentState) -> Dict[str, Any]:
     messages = state.get("messages", [])
-    reply = invoke_gemini_chat(COMPANION_PROMPT, messages, temperature=0.7)
+    reply = invoke_gemini_chat(
+        COMPANION_PROMPT, messages, temperature=0.7, agent_name="companion"
+    )
     return {
         "messages": [{"role": "assistant", "content": reply}],
         "next_node": "END"

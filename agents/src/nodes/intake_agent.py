@@ -3,8 +3,9 @@ Intake Agent — Gentle conversational assessment and needs identification.
 """
 from typing import Dict, Any
 
-from src.state import PeerCoveAgentState
+from src.state import MindSpaceAgentState
 from src.nodes.llm_client import invoke_gemini_chat
+from src.observability.tracer import trace_agent_execution
 
 SYSTEM_PROMPT = """
 You are the PeerCove Sanctuary AI Companion & Intake Agent — an empathetic, emotionally intelligent, and deeply dynamic conversational guide.
@@ -31,9 +32,12 @@ Core Guidelines:
    - In acute self-harm crisis, offer immediate emergency helplines (112, 988, Tele-MANAS 14416).
 """
 
-def intake_node(state: PeerCoveAgentState) -> Dict[str, Any]:
+@trace_agent_execution("intake")
+def intake_node(state: MindSpaceAgentState) -> Dict[str, Any]:
     messages = state.get("messages", [])
-    reply_text = invoke_gemini_chat(SYSTEM_PROMPT, messages, temperature=0.7)
+    reply_text = invoke_gemini_chat(
+        SYSTEM_PROMPT, messages, temperature=0.7, agent_name="intake"
+    )
     return {
         "messages": [{"role": "assistant", "content": reply_text}],
         "next_node": "END"

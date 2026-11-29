@@ -9,6 +9,7 @@ import httpx
 from pathlib import Path
 from typing import List, Dict, Any
 from dotenv import load_dotenv
+from src.observability.metrics import TOKEN_USAGE_COUNTER
 
 # Ensure .env is dynamically loaded from agents root
 AGENTS_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -23,7 +24,12 @@ def get_api_key() -> str:
         ""
     ).strip()
 
-def invoke_gemini_chat(system_prompt: str, messages: List[Dict[str, Any]], temperature: float = 0.4) -> str:
+def invoke_gemini_chat(
+    system_prompt: str,
+    messages: List[Dict[str, Any]],
+    temperature: float = 0.4,
+    agent_name: str = "llm_gateway",
+) -> str:
     """
     Executes a chat completion turn using Google Gemini.
     Gracefully falls back across LangChain, direct HTTP (supporting AQ and AIza keys),
@@ -80,6 +86,17 @@ def invoke_gemini_chat(system_prompt: str, messages: List[Dict[str, Any]], tempe
 
                     if res.status_code == 200:
                         data = res.json()
+                        usage = data.get("usageMetadata", {})
+                        prompt_tokens = int(usage.get("promptTokenCount", 0) or 0)
+                        completion_tokens = int(usage.get("candidatesTokenCount", 0) or 0)
+                        if prompt_tokens > 0:
+                            TOKEN_USAGE_COUNTER.labels(
+                                agent_name=agent_name, token_type="prompt"
+                            ).inc(prompt_tokens)
+                        if completion_tokens > 0:
+                            TOKEN_USAGE_COUNTER.labels(
+                                agent_name=agent_name, token_type="completion"
+                            ).inc(completion_tokens)
                         candidates = data.get("candidates", [])
                         if candidates:
                             parts = candidates[0].get("content", {}).get("parts", [])
@@ -232,3 +249,15 @@ def invoke_gemini_chat(system_prompt: str, messages: List[Dict[str, Any]], tempe
         f"I am fully here with you. There's no script or pressure here — tell me whatever is at the front of your mind right now."
     ]
     return random.choice(english_responses)
+
+
+def call_llm_with_fallback(
+    system_prompt: str,
+    messages: List[Dict[str, Any]],
+    temperature: float = 0.4,
+    agent_name: str = "llm_gateway",
+) -> str:
+    """Backwards-compatible alias for invoke_gemini_chat with contextual fallback."""
+    return invoke_gemini_chat(
+        system_prompt, messages, temperature=temperature, agent_name=agent_name
+    )

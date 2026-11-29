@@ -1,23 +1,41 @@
+"""
+MindSpace Central Agent State Definition.
+Maintains session tracking, message streams, care tiers, safety metadata,
+and asynchronous human-in-the-loop listener matching saga state.
+"""
 from typing import TypedDict, Annotated, List, Optional, Dict, Any
 import operator
 
-class PeerCoveAgentState(TypedDict):
-    session_id: str                              # Unique conversation session ID
-    member_id: str                               # Logged-in user ID
-    auth_token: Optional[str]                    # Bearer token for API verification
-    
-    # Annotated with operator.add ensures new messages are APPENDED to history
+
+class MindSpaceAgentState(TypedDict, total=False):
+    # Session & Identity Context
+    session_id: str
+    member_id: str
+    auth_token: Optional[str]
+    locale: str  # Default: "en"
+
+    # Message Stream (appends new messages automatically via operator.add)
     messages: Annotated[List[Dict[str, Any]], operator.add]
-    
-    # Stepped-Care Level: 1 = Self-Help, 2 = Peer Listener, 3 = Clinical Crisis
+
+    # Stepped-Care Classification (1: Self-Help, 2: Peer Listener, 3: Clinical Care)
     active_tier: int
-    
-    # Safety Circuit Breaker Metadata
+    primary_concerns: List[str]
+    triage_score: Optional[int]
+
+    # Deterministic Safety Metadata
     is_crisis: bool
     crisis_reason: Optional[str]
-    
-    # Human Peer Listener Match Metadata
+    safety_case_id: Optional[str]
+
+    # Asynchronous Human Listener Matching Saga Metadata
+    match_request_id: Optional[str]
+    matched_listener_id: Optional[str]
     matched_listener_name: Optional[str]
-    
-    # Destination node for routing
+    saga_status: Optional[str]  # e.g., "AWAITING_HUMAN_ACCEPTANCE", "CONNECTED"
+
+    # LangGraph Routing Signal
     next_node: str
+
+
+# Backwards-compatible alias for existing PeerCove imports
+PeerCoveAgentState = MindSpaceAgentState

@@ -1,0 +1,35 @@
+[project]
+name = "mindspace-agent-framework"
+version = "2.2.0"
+description = "MindSpace Multi-Agent Intelligence & Care-Coordination Engine (LangGraph + MCP + Observability)"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "langgraph>=0.2.0",
+    "langchain-core>=0.3.0",
+    "pydantic>=2.7.0",
+    "httpx>=0.27.0",
+    "python-dotenv>=1.0.0",
+    "aiohttp>=3.9.0",
+    "nest-asyncio>=1.6.0",
+    "pyjwt[crypto]>=2.9.0",
+    "cryptography>=42.0.0",
+    "python-multipart>=0.0.9",
+    "prometheus-client>=0.21.0",
+    "opentelemetry-api>=1.27.0",
+    "opentelemetry-sdk>=1.27.0",
+    "opentelemetry-instrumentation-fastapi>=0.48b0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

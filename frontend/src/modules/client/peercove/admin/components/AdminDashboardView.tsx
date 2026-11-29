@@ -172,6 +172,14 @@ export function AdminDashboardView() {
   const [users, setUsers] = useState<UserRoleItem[]>(DEFAULT_USERS);
   const [auditLogs, setAuditLogs] = useState<SecurityAuditItem[]>(DEFAULT_AUDIT_LOGS);
   const [kmsVersion, setKmsVersion] = useState<string>("v1");
+  const [agentTelemetry, setAgentTelemetry] = useState<{
+    online: boolean;
+    metrics: {
+      circuitBreakerTripsTotal: number;
+      activeSuspendedSagas: number;
+      agentTokenUsageTotal: number;
+    } | null;
+  } | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -197,6 +205,14 @@ export function AdminDashboardView() {
         if (!mounted || !data?.keys || !Array.isArray(data.keys)) return;
         const active = data.keys.find((k: any) => k.status === "active") || data.keys[0];
         if (active?.keyVersion) setKmsVersion(active.keyVersion);
+      })
+      .catch(() => {});
+
+    fetch("/api/peercove/admin/telemetry")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!mounted || !data?.agentTelemetry) return;
+        setAgentTelemetry(data.agentTelemetry);
       })
       .catch(() => {});
 
@@ -359,6 +375,44 @@ export function AdminDashboardView() {
               </div>
             ))}
           </div>
+
+          {agentTelemetry && (
+            <div className="mt-4 rounded-xl border border-purple-200/60 dark:border-purple-900/40 bg-purple-50/40 dark:bg-purple-950/20 p-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`flex size-2.5 rounded-full ${
+                    agentTelemetry.online ? "bg-emerald-500" : "bg-amber-500"
+                  }`}
+                />
+                <span className="text-xs font-semibold text-foreground">
+                  Engine 2 Multi-Agent Orchestrator (:8018) —{" "}
+                  {agentTelemetry.online ? "ONLINE" : "OFFLINE"}
+                </span>
+              </div>
+              {agentTelemetry.metrics && (
+                <div className="flex flex-wrap items-center gap-4 text-xs font-mono text-muted-foreground">
+                  <span>
+                    Crisis Trips:{" "}
+                    <strong className="text-foreground">
+                      {agentTelemetry.metrics.circuitBreakerTripsTotal}
+                    </strong>
+                  </span>
+                  <span>
+                    Active Sagas:{" "}
+                    <strong className="text-foreground">
+                      {agentTelemetry.metrics.activeSuspendedSagas}
+                    </strong>
+                  </span>
+                  <span>
+                    LLM Tokens:{" "}
+                    <strong className="text-foreground">
+                      {agentTelemetry.metrics.agentTokenUsageTotal}
+                    </strong>
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
         </CardContent>
       </Card>
 

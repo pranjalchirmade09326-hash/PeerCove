@@ -738,6 +738,17 @@ export function MemberDashboardView({
                 if (parsed.session_id && !chatSessionId) {
                   setChatSessionId(parsed.session_id);
                 }
+                if (parsed.is_crisis) {
+                  setCrisisDetected(true);
+                  setIsCrisisBannerDismissed(false);
+                }
+                if (parsed.saga_status === "AWAITING_HUMAN_ACCEPTANCE") {
+                  toast.info("Peer Listener Match Initiated", {
+                    description: parsed.matched_listener_name
+                      ? `${parsed.matched_listener_name} notified — awaiting listener acceptance.`
+                      : "Workflow checkpointed — awaiting peer listener acceptance.",
+                  });
+                }
               } else if (typeof parsed.content === "string") {
                 accumulated += parsed.content;
               }

@@ -548,7 +548,11 @@ export function ListenerDashboardView({
         const res = await fetch(`/api/peercove/listener/offers/${member.id}/accept`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ channel: member.channel }),
+          body: JSON.stringify({
+            channel: member.channel,
+            session_id: (member as { sessionId?: string; session_id?: string }).sessionId ||
+              (member as { sessionId?: string; session_id?: string }).session_id,
+          }),
         });
 
         if (res.status === 200) {

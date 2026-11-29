@@ -30,16 +30,19 @@ from dotenv import load_dotenv
 # Load environment variables from agents/.env
 load_dotenv(agents_root / ".env")
 
-from src.orchestrator import orchestrator_app
+from src.orchestrator import orchestrator_app, build_initial_state, resume_listener_saga
 from src.nodes.voice_service import synthesize_speech, transcribe_audio
 from src.nodes.llm_client import invoke_gemini_chat
 from src.auth import validate_token, validate_token_async, verify_token, AuthenticationError
+from src.observability.tracer import instrument_app
+from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 
 app = FastAPI(
     title="PeerCove Multi-Agent Service",
     description="Engine 2: Multi-Agent Intelligence and Triage Service",
-    version="2.1.0"
+    version="2.2.0"
 )
+instrument_app(app)
 
 app.add_middleware(
     CORSMiddleware,
@@ -91,35 +94,63 @@ async def favicon():
     """Silence browser favicon requests."""
     return Response(status_code=204)
 
+@app.get("/metrics", include_in_schema=False)
+def metrics_endpoint():
+    """Prometheus metrics endpoint for Grafana / Telemetry scraping."""
+    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+class SagaResumeRequest(BaseModel):
+    listener_id: str
+    listener_name: str
+    wait_duration_seconds: Optional[float] = 0.0
+
+@app.post("/api/v1/sagas/{session_id}/resume")
+async def resume_saga_endpoint(session_id: str, req: SagaResumeRequest):
+    """Rehydrates a suspended listener-matching saga checkpoint upon human acceptance."""
+    try:
+        updated_state = resume_listener_saga(
+            session_id=session_id,
+            listener_id=req.listener_id,
+            listener_name=req.listener_name,
+            wait_duration_seconds=req.wait_duration_seconds or 0.0,
+        )
+        return {
+            "session_id": session_id,
+            "saga_status": updated_state.get("saga_status"),
+            "matched_listener_id": updated_state.get("matched_listener_id"),
+            "matched_listener_name": updated_state.get("matched_listener_name"),
+        }
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
 @app.post("/api/v1/chat")
 async def chat_endpoint(req: ChatRequest, authorization: Optional[str] = Header(None)):
     """Primary chat endpoint executing the LangGraph multi-agent cycle."""
     token = authorization.replace("Bearer ", "") if authorization else None
-    
-    initial_state = {
-        "session_id": req.session_id,
-        "member_id": req.member_id,
-        "auth_token": token,
-        "messages": req.messages,
-        "active_tier": req.active_tier or 1,
-        "is_crisis": False,
-        "crisis_reason": None,
-        "matched_listener_name": None,
-        "next_node": ""
-    }
-    
+
+    initial_state = build_initial_state(
+        session_id=req.session_id,
+        member_id=req.member_id,
+        messages=req.messages,
+        auth_token=token,
+        active_tier=req.active_tier or 1,
+    )
+
     # Execute the Multi-Agent State Machine with session thread_id checkpointing
     final_state = orchestrator_app.invoke(
         initial_state,
         config={"configurable": {"thread_id": req.session_id}},
     )
     latest_reply = final_state["messages"][-1]
-    
+
     return {
         "session_id": req.session_id,
         "reply": latest_reply,
         "is_crisis": final_state.get("is_crisis", False),
-        "matched_listener": final_state.get("matched_listener_name")
+        "safety_case_id": final_state.get("safety_case_id"),
+        "matched_listener": final_state.get("matched_listener_name"),
+        "match_request_id": final_state.get("match_request_id"),
+        "saga_status": final_state.get("saga_status"),
     }
 
 logger = logging.getLogger("peercove.agents")
@@ -141,17 +172,12 @@ async def intake_stream_endpoint(req: IntakeRequest, authorization: Optional[str
     history = SESSION_MEMORIES.get(sess_id, [])
     history.append({"role": "user", "content": req.message})
 
-    initial_state = {
-        "session_id": sess_id,
-        "member_id": req.member_id or "member-sanctuary",
-        "auth_token": token,
-        "messages": list(history),
-        "active_tier": 1,
-        "is_crisis": False,
-        "crisis_reason": None,
-        "matched_listener_name": None,
-        "next_node": ""
-    }
+    initial_state = build_initial_state(
+        session_id=sess_id,
+        member_id=req.member_id or "member-sanctuary",
+        messages=list(history),
+        auth_token=token,
+    )
 
     try:
         # Offload synchronous LangGraph execution to worker thread with session checkpointing
@@ -164,11 +190,21 @@ async def intake_stream_endpoint(req: IntakeRequest, authorization: Optional[str
         reply_content = latest_reply.get("content", "I am holding space for you.")
         is_crisis = bool(final_state.get("is_crisis", False))
         active_tier = int(final_state.get("active_tier", 1))
+        saga_status = final_state.get("saga_status")
+        match_request_id = final_state.get("match_request_id")
+        matched_listener_name = final_state.get("matched_listener_name")
+        safety_case_id = final_state.get("safety_case_id")
+        triage_score = final_state.get("triage_score")
     except Exception as e:
         logger.error(f"[intake_stream_endpoint] LangGraph orchestration error: {e}", exc_info=True)
         reply_content = "Thank you for sharing. I am here listening to you with empathy and care."
         is_crisis = False
         active_tier = 1
+        saga_status = None
+        match_request_id = None
+        matched_listener_name = None
+        safety_case_id = None
+        triage_score = None
 
     # Commit assistant response to session memory so subsequent turns have complete context
     history.append({"role": "assistant", "content": reply_content})
@@ -190,7 +226,12 @@ async def intake_stream_endpoint(req: IntakeRequest, authorization: Optional[str
                 "type": "agent_end",
                 "session_id": sess_id,
                 "is_crisis": is_crisis,
-                "active_tier": active_tier
+                "active_tier": active_tier,
+                "triage_score": triage_score,
+                "safety_case_id": safety_case_id,
+                "saga_status": saga_status,
+                "match_request_id": match_request_id,
+                "matched_listener_name": matched_listener_name,
             })
             yield f"data: {end_payload}\n\n"
         except Exception as gen_err:
@@ -395,18 +436,13 @@ async def voice_websocket_endpoint(websocket: WebSocket):
                         await websocket.send_json({"type": "transcript", "text": transcript})
                         await websocket.send_json({"type": "status", "status": "thinking"})
 
-                        # Construct PeerCoveAgentState according to schema
-                        initial_state = {
-                            "session_id": sess_id,
-                            "member_id": member_id or "member-sanctuary",
-                            "auth_token": token,
-                            "messages": list(session_history) + [{"role": "user", "content": transcript}],
-                            "active_tier": 1,
-                            "is_crisis": False,
-                            "crisis_reason": None,
-                            "matched_listener_name": None,
-                            "next_node": ""
-                        }
+                        # Construct MindSpaceAgentState according to schema
+                        initial_state = build_initial_state(
+                            session_id=sess_id,
+                            member_id=member_id or "member-sanctuary",
+                            messages=list(session_history) + [{"role": "user", "content": transcript}],
+                            auth_token=token,
+                        )
 
                         try:
                             # Execute LangGraph asynchronously via worker thread
@@ -459,17 +495,12 @@ async def voice_websocket_endpoint(websocket: WebSocket):
                         await websocket.send_json({"type": "transcript", "text": user_text})
                         await websocket.send_json({"type": "status", "status": "thinking"})
 
-                        initial_state = {
-                            "session_id": sess_id,
-                            "member_id": member_id or "member-sanctuary",
-                            "auth_token": token,
-                            "messages": list(session_history) + [{"role": "user", "content": user_text}],
-                            "active_tier": 1,
-                            "is_crisis": False,
-                            "crisis_reason": None,
-                            "matched_listener_name": None,
-                            "next_node": ""
-                        }
+                        initial_state = build_initial_state(
+                            session_id=sess_id,
+                            member_id=member_id or "member-sanctuary",
+                            messages=list(session_history) + [{"role": "user", "content": user_text}],
+                            auth_token=token,
+                        )
 
                         try:
                             final_state = await asyncio.to_thread(orchestrator_app.invoke, initial_state)
