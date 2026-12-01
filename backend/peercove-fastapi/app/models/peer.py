@@ -23,6 +23,7 @@ class ListenerProfile(Base):
     specialties = Column(ARRAY(Text), default=list, nullable=False)
     rating = Column(Float, default=5.0, nullable=False)
     total_conversations = Column(Integer, default=0, nullable=False)
+    cooldown_until = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
@@ -55,6 +56,8 @@ class ListenerMatchRequest(Base):
     preferred_channel = Column(Text, default="chat", nullable=False)
     preferred_languages = Column(ARRAY(Text), default=list, nullable=True)
     notes = Column(Text, nullable=True)
+    consent_share_intake = Column(Boolean, default=False, server_default="false", nullable=False)
+    intake_context_snapshot = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     expires_at = Column(DateTime(timezone=True), nullable=True)
     closed_at = Column(DateTime(timezone=True), nullable=True)
@@ -97,5 +100,22 @@ class PeerMessage(Base):
     key_version = Column(Text, nullable=False)
     delivery_state = Column(Text, default="sent", nullable=False)
     sent_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class PeerSoapRecord(Base):
+    __tablename__ = "peer_soap_records"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    conversation_id = Column(UUID(as_uuid=True), ForeignKey("peer_conversations.id"), nullable=False, unique=True)
+    member_id = Column(Text, ForeignKey("app_principals.user_id"), nullable=False)
+    listener_id = Column(UUID(as_uuid=True), ForeignKey("listener_profiles.id"), nullable=False)
+    subjective_ciphertext = Column(LargeBinary, nullable=False)
+    objective_ciphertext = Column(LargeBinary, nullable=False)
+    assessment_ciphertext = Column(LargeBinary, nullable=False)
+    plan_ciphertext = Column(LargeBinary, nullable=False)
+    key_version = Column(Text, nullable=False)
+    duration_seconds = Column(Integer, default=0, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
     conversation = relationship("PeerConversation", back_populates="messages")

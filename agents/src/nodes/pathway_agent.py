@@ -7,6 +7,7 @@ Tier 3 (Care Coordination & Professional Navigation).
 """
 from src.state import MindSpaceAgentState
 from src.nodes.llm_client import call_llm_with_fallback
+from src.tools.mcp_client import MindSpaceMCPClient
 from src.observability.tracer import trace_agent_execution
 
 
@@ -20,20 +21,43 @@ def pathway_node(state: MindSpaceAgentState) -> dict:
             last_user = m.get("content", "").lower()
             break
 
-    if any(k in last_user for k in ["therapist", "doctor", "counselor", "clinical", "appointment", "schedule"]):
-        tier = 3
+    if any(k in last_user for k in ["schedule", "book", "slot", "appointment", "therapist", "doctor", "counselor", "clinical"]):
+        tier = 2
         next_step = "coordination"
-    elif any(k in last_user for k in ["listener", "peer", "human", "someone to talk"]):
+    elif any(k in last_user for k in ["listener", "peer", "human", "someone to talk", "kisise baat", "baat karni"]):
         tier = 2
         next_step = "peer_matcher"
     else:
         tier = 1
         next_step = "companion"
 
+    mcp = MindSpaceMCPClient(timeout_seconds=0.8, max_retries=0)
+    distress_level = 6 if tier == 2 else 3
+    triage_res = mcp.call_core_mcp_sync(
+        "calculate_triage_score",
+        {
+            "concerns": state.get("primary_concerns") or ["wellbeing_support"],
+            "distress_level": distress_level,
+        },
+        auth_token=state.get("auth_token"),
+    )
+    if state.get("session_id"):
+        mcp.call_core_mcp_sync(
+            "update_care_tier",
+            {"intake_id": state.get("session_id"), "care_tier": tier},
+            auth_token=state.get("auth_token"),
+        )
+    computed_score = (
+        (triage_res or {}).get("result", {}).get("distress_level")
+        or state.get("triage_score")
+        or (tier * 3)
+    )
+
     system_prompt = (
         "You are PeerCove's Support Pathway Agent. Briefly and warmly explain the recommended "
-        f"Stepped-Care option (Tier {tier}) in 2-3 non-diagnostic sentences, reminding the member "
-        "they are always in control of choosing self-help, peer support, or scheduled care."
+        f"non-clinical Stepped-Care option (Tier {tier}: AI Self-Help Grounding or Verified Peer Listener Support) "
+        "in 2-3 sentences in the exact same language and script the member used (any language supported). "
+        "Clarify that PeerCove only provides Peer Listeners (no doctors or therapists) and the member is always in control."
     )
     reply_text = call_llm_with_fallback(
         system_prompt, messages, agent_name="pathway"
@@ -41,7 +65,7 @@ def pathway_node(state: MindSpaceAgentState) -> dict:
 
     return {
         "active_tier": tier,
-        "triage_score": state.get("triage_score") or (tier * 3),
+        "triage_score": computed_score,
         "next_node": next_step,
         "messages": [{"role": "assistant", "content": reply_text}],
     }

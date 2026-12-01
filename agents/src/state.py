@@ -34,6 +34,8 @@ class MindSpaceAgentState(TypedDict, total=False):
     saga_status: Optional[str]  # e.g., "AWAITING_HUMAN_ACCEPTANCE", "CONNECTED"
 
     # LangGraph Routing Signal
+    active_node: str
+    sentinel_latency_ms: float
     next_node: str
 
 

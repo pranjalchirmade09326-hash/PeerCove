@@ -26,23 +26,21 @@ export interface LiveDashboardData {
   [key: string]: any;
 }
 import { DemoRoleButtons } from "./DemoRoleButtons";
-import {
-  MemberDashboardView,
-  MemberAppointmentsView,
-  MemberRecordsView,
-  MemberVitalsView,
-  MemberConsultationView,
-  MemberProfileView,
-  MemberMoodView,
-  MemberJournalView,
-  MemberGoalsView,
-  ListenerDashboardView,
-  ListenerConsultationsView,
-  ListenerMembersView,
-  ListenerProfileView,
-  AdminDashboardView,
-  SupervisorDashboardView,
-} from "@/modules/client/peercove";
+import { MemberDashboardView } from "@/modules/client/peercove/member/components/MemberDashboardView";
+import { MemberAppointmentsView } from "@/modules/client/peercove/member/components/MemberAppointmentsView";
+import { MemberRecordsView } from "@/modules/client/peercove/member/components/MemberRecordsView";
+import { MemberVitalsView } from "@/modules/client/peercove/member/components/MemberVitalsView";
+import { MemberConsultationView } from "@/modules/client/peercove/member/components/MemberConsultationView";
+import { MemberProfileView } from "@/modules/client/peercove/member/components/MemberProfileView";
+import { MemberMoodView } from "@/modules/client/peercove/member/components/MemberMoodView";
+import { MemberJournalView } from "@/modules/client/peercove/member/components/MemberJournalView";
+import { MemberGoalsView } from "@/modules/client/peercove/member/components/MemberGoalsView";
+import { ListenerDashboardView } from "@/modules/client/peercove/listener/components/ListenerDashboardView";
+import { ListenerConsultationsView } from "@/modules/client/peercove/listener/components/ListenerConsultationsView";
+import { ListenerMembersView } from "@/modules/client/peercove/listener/components/ListenerMembersView";
+import { ListenerProfileView } from "@/modules/client/peercove/listener/components/ListenerProfileView";
+import { AdminDashboardView } from "@/modules/client/peercove/admin/components/AdminDashboardView";
+import { SupervisorDashboardView } from "@/modules/client/peercove/supervisor/components/SupervisorDashboardView";
 import { SafetyOperationsDashboardView } from "@/modules/client/peercove/safety/components/SafetyOperationsDashboardView";
 
 function DemoBanner({ live }: { live?: boolean }) {

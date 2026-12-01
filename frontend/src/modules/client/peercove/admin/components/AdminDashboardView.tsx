@@ -43,6 +43,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { toast } from "sonner";
+import { WorkflowOrchestrationPanel } from "@/modules/client/peercove/orchestration/WorkflowOrchestrationPanel";
 
 export interface SystemServiceItem {
   name: string;
@@ -515,6 +516,9 @@ export function AdminDashboardView() {
           ))}
         </CardContent>
       </Card>
+
+      {/* ── 5b. Live Workflow C Multi-Agent Orchestration & MCP Console ── */}
+      <WorkflowOrchestrationPanel />
 
       {/* ── 6. Encryption Note ── */}
       <div className="text-xs text-muted-foreground flex items-center justify-between border-t border-border/40 pt-4">

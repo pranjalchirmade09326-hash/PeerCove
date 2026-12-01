@@ -188,6 +188,43 @@ export function ListenerConsultationsView() {
 
   useEffect(() => {
     loadSessions();
+
+    // Sync mandatory cooldown state from PostgreSQL summary
+    fetch("/api/peercove/listener/summary")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((sData) => {
+        if (sData?.inCooldown && Number(sData.cooldownRemainingSeconds) > 0) {
+          setIsDecompressing(true);
+          setCooldownRemaining(Number(sData.cooldownRemainingSeconds));
+        }
+      })
+      .catch(() => {});
+
+    // Real-time Queue SSE Subscription
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource("/api/peercove/peer/stream");
+      es.onmessage = (event) => {
+        try {
+          const payload = JSON.parse(event.data);
+          if (
+            [
+              "match_request_created",
+              "match_request_claimed",
+              "match_request_cancelled",
+              "session_closed",
+              "soap_saved",
+            ].includes(payload?.type)
+          ) {
+            loadSessions();
+          }
+        } catch {}
+      };
+    } catch {}
+
+    return () => {
+      if (es) es.close();
+    };
   }, []);
 
   // Modals state
@@ -260,7 +297,14 @@ export function ListenerConsultationsView() {
       if (res.status === 409) {
         const err = await res.json().catch(() => ({}));
         const detail = err.detail || "";
-        if (detail.includes("CLAIMED")) {
+        if (detail.includes("COOLDOWN_ACTIVE")) {
+          const secs = Number(err.cooldownRemainingSeconds || 60);
+          setIsDecompressing(true);
+          setCooldownRemaining(secs);
+          toast.warning("Mandatory Caregiver Cooldown Active", {
+            description: `Please wait ${secs}s to complete decompression rest before claiming new sessions.`,
+          });
+        } else if (detail.includes("CLAIMED")) {
           toast.error("Request Already Claimed", {
             description: "Another peer listener in your pod has accepted this request. Refreshing queue...",
           });

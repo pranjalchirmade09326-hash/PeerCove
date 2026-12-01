@@ -1,10 +1,17 @@
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, text
 from app.core.database import engine, Base, AsyncSessionLocal
 from app.core.security import encrypt_content
 from app.models.member import AppPrincipal, MemberProfile, MemberPreference, RoleAssignment
-from app.models.peer import ListenerProfile, ListenerMatchRequest, ListenerMatch, PeerConversation, PeerMessage
-from app.models.wellbeing import WellbeingGoal, MoodEntry
+from app.models.peer import ListenerProfile, ListenerMatchRequest, ListenerMatch, PeerConversation, PeerMessage, PeerSoapRecord
+from app.models.wellbeing import (
+    WellbeingGoal,
+    MoodEntry,
+    CompanionThread,
+    CompanionMessage,
+    AgentExecution,
+    McpToolInvocation,
+)
 from app.models.intake import IntakeSession
 from app.models.operations import (
     CrisisResource,
@@ -27,6 +34,10 @@ async def init_and_seed_db():
         # 1. Create tables if they do not exist
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            # Idempotent Workflow D column migrations for existing tables
+            await conn.execute(text("ALTER TABLE listener_profiles ADD COLUMN IF NOT EXISTS cooldown_until TIMESTAMPTZ"))
+            await conn.execute(text("ALTER TABLE listener_match_requests ADD COLUMN IF NOT EXISTS consent_share_intake BOOLEAN NOT NULL DEFAULT FALSE"))
+            await conn.execute(text("ALTER TABLE listener_match_requests ADD COLUMN IF NOT EXISTS intake_context_snapshot JSONB"))
 
         # 2. Seed default data if empty
         async with AsyncSessionLocal() as db:

@@ -80,41 +80,41 @@ export function IntakeCompleteModal({ open, intakeId, basePath }: IntakeComplete
             <div className="space-y-1">
               <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider">
                 <Sparkles className="size-3.5" />
-                Symptoms & Health Concerns Collected
+                Reflections & Support Preferences Saved
               </div>
               <DialogTitle className="text-xl font-bold font-serif text-foreground">
-                Intake Completed Successfully
+                Intake Completed & Encrypted
               </DialogTitle>
               <DialogDescription className="text-muted-foreground text-xs leading-relaxed max-w-sm mx-auto">
-                The intake chatbot has collected your symptoms and matched you with the appropriate specialist for consultation.
+                Your intake transcript has been AES-256-GCM encrypted and saved. You can now connect with a Verified Peer Listener in a Peer Listening Room.
               </DialogDescription>
             </div>
           </DialogHeader>
 
-          {/* Matched Practitioner Card */}
+          {/* Recommended Peer Listener Card */}
           <div className="p-4 rounded-2xl border border-emerald-900/20 bg-emerald-50/60 dark:bg-emerald-950/30 space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Recommended Specialist
+                Available Peer Listener
               </span>
               <Badge variant="outline" className="text-[10px] border-emerald-600 text-emerald-700 dark:text-emerald-300">
-                Matched based on symptoms
+                Non-Clinical Peer Support
               </Badge>
             </div>
 
             <div className="flex items-center gap-3">
               <div className="size-11 rounded-xl bg-[#236B54] text-white flex items-center justify-center font-bold text-sm shadow-xs">
-                VS
+                AS
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <span className="font-bold text-sm text-foreground">Dr. Vikram Sen</span>
+                  <span className="font-bold text-sm text-foreground">Aarav Sharma</span>
                   <Badge variant="secondary" className="text-[10px] font-normal">
-                    Licensed Clinical Counselor
+                    Verified Peer Listener
                   </Badge>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  Specialty: Somatic Anxiety, Stress & Tension Management
+                  Focus Areas: Exam Stress, Overwhelm & Calm Grounding
                 </p>
               </div>
             </div>
@@ -122,12 +122,12 @@ export function IntakeCompleteModal({ open, intakeId, basePath }: IntakeComplete
             <div className="flex items-center gap-4 pt-1 text-[11px] text-muted-foreground border-t border-border/40">
               <div className="flex items-center gap-1.5">
                 <Video className="size-3.5 text-emerald-600" />
-                <span>Virtual / Telehealth</span>
+                <span>Video & Voice Rooms</span>
               </div>
               <span>•</span>
               <div className="flex items-center gap-1.5">
                 <Users className="size-3.5 text-teal-600" />
-                <span>In-Person Consultation</span>
+                <span>Private Text Listening</span>
               </div>
             </div>
           </div>

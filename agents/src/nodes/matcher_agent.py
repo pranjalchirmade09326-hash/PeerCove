@@ -9,6 +9,7 @@ from typing import Dict, Any
 from src.state import MindSpaceAgentState
 from src.tools.core_tools import dispatch_peer_listener_match
 from src.tools.mcp_client import MindSpaceMCPClient
+from src.nodes.llm_client import _detect_language, invoke_gemini_chat, get_api_key
 from src.observability.tracer import trace_agent_execution
 from src.observability.metrics import SAGA_STATE_GAUGE
 
@@ -16,19 +17,38 @@ from src.observability.metrics import SAGA_STATE_GAUGE
 async def _request_match_via_mcp_or_rest(
     member_id: str, topic: str, locale: str, auth_token: str | None
 ) -> Dict[str, Any]:
-    """Prefers MindSpaceMCPClient when auth_token is present, falling back to core_tools."""
-    if auth_token:
-        try:
-            mcp_client = MindSpaceMCPClient(timeout_seconds=1.2, max_retries=1)
-            res = await mcp_client.call_core_mcp(
-                "request_listener_match",
-                {"member_id": member_id, "language": locale, "topic": topic},
-                auth_token=auth_token,
+    """Queries eligible listeners & submits match via MindSpaceMCPClient, with REST fallback."""
+    mcp_client = MindSpaceMCPClient(timeout_seconds=1.2, max_retries=1)
+    available_listener: Dict[str, Any] = {}
+    try:
+        avail_res = await mcp_client.call_core_mcp(
+            "query_available_listeners",
+            {"language": locale, "topic": topic},
+            auth_token=auth_token,
+        )
+        listeners = avail_res.get("result", {}).get("listeners") or []
+        if listeners and isinstance(listeners[0], dict):
+            available_listener = listeners[0]
+    except Exception:
+        pass
+
+    try:
+        res = await mcp_client.call_core_mcp(
+            "request_listener_match",
+            {"member_id": member_id, "language": locale, "topic": topic},
+            auth_token=auth_token,
+        )
+        result_data = dict(res.get("result", res))
+        if available_listener and not result_data.get("listener_name"):
+            result_data["listener_id"] = available_listener.get("id", "listener-aarav")
+            result_data["listener_name"] = (
+                available_listener.get("name")
+                or available_listener.get("displayName")
+                or "Aarav Sharma (Verified Peer Listener)"
             )
-            return res.get("result", res)
-        except Exception:
-            pass
-    return await dispatch_peer_listener_match(member_id, topic, auth_token)
+        return result_data
+    except Exception:
+        return await dispatch_peer_listener_match(member_id, topic, auth_token)
 
 
 @trace_agent_execution("peer_matcher", node_type="saga")
@@ -70,13 +90,30 @@ def matcher_node(state: MindSpaceAgentState) -> Dict[str, Any]:
     # Record active suspended saga awaiting human listener acceptance
     SAGA_STATE_GAUGE.inc()
 
+    lang = _detect_language(topic)
+    if get_api_key():
+        matcher_prompt = (
+            f"You are PeerCove's Peer Matching Agent. Reply in the exact same language and script as the user's message. "
+            f"Let them know warmly in 2-3 sentences that you reached out to active community listeners and **{listener_name}** is available, "
+            "and invite them to click **Schedule Session** whenever they are ready for a secure voice, chat, or video listening room."
+        )
+        content = invoke_gemini_chat(matcher_prompt, messages, temperature=0.4, agent_name="peer_matcher")
+    elif lang in ("hinglish", "hindi"):
+        content = (
+            f"🤝 Maine hamare active community listeners tak aapki request bhej di hai. **{listener_name}** abhi available hain.\n\n"
+            "Kya aap voice, chat, ya video ke zariye ek secure, encrypted listening room mein baat karna chahenge? "
+            "Jab bhi aap ready hon, upar **Schedule Session** par click karke connect kar sakte hain — aur tab tak aap mujhse bhi khul kar baat kar sakte hain."
+        )
+    else:
+        content = (
+            f"🤝 I have reached out to our active community listeners. **{listener_name}** is available.\n\n"
+            "Would you like to step into a secure, encrypted listening room via voice, chat, or video? "
+            "Click **Schedule Session** whenever you are ready to connect."
+        )
+
     reply = {
         "role": "assistant",
-        "content": (
-            f"🤝 I have reached out to our active community listeners. **{listener_name}** is available.\n\n"
-            "Would you like to step into a secure, encrypted consultation room via voice, chat, or video? "
-            "Click **Join Session Room** whenever you are ready."
-        ),
+        "content": content,
         "action": "open_session_modal",
     }
     return {

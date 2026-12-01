@@ -7,6 +7,7 @@ class MatchRequestCreate(BaseModel):
     preferred_channel: str = "chat"
     preferred_languages: Optional[List[str]] = Field(default_factory=lambda: ["en"])
     notes: Optional[str] = None
+    consent_share_intake: bool = False
     preferences: Optional[Dict[str, Any]] = None
 
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
@@ -25,6 +26,8 @@ class MatchRequestCreate(BaseModel):
                 data["preferred_languages"] = data["preferredLanguages"]
             if "supportTopic" in data and "support_topic" not in data:
                 data["support_topic"] = data["supportTopic"]
+            if "consentShareIntake" in data and "consent_share_intake" not in data:
+                data["consent_share_intake"] = bool(data["consentShareIntake"])
         return data
 
 class MatchRequestResponse(BaseModel):
@@ -36,6 +39,8 @@ class MatchRequestResponse(BaseModel):
     preferred_channel: Optional[str] = "chat"
     preferred_languages: Optional[List[str]] = None
     notes: Optional[str] = None
+    consent_share_intake: bool = False
+    intake_context: Optional[Dict[str, Any]] = None
     created_at: datetime
     conversation_id: Optional[str] = None
     listener: Optional[Dict[str, Any]] = None
@@ -48,6 +53,8 @@ class ActiveMatchRequestItem(BaseModel):
     member_name: Optional[str] = None
     support_topic: Optional[str] = None
     preferred_channel: str = "chat"
+    consent_share_intake: bool = False
+    intake_context: Optional[Dict[str, Any]] = None
     created_at: datetime
     waiting_minutes: int = 0
     urgency: Optional[str] = "routine"
@@ -104,6 +111,25 @@ class SoapNoteCreate(BaseModel):
     objective: str
     assessment: str
     plan: str
+    duration_seconds: int = 0
+
+
+class PeerCopilotRequest(BaseModel):
+    topic: Optional[str] = "Peer Support Check-in"
+    recent_messages: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class PeerCopilotSuggestion(BaseModel):
+    id: str
+    prompt: str
+    rationale: str
+    category: str
+
+
+class PeerCopilotResponse(BaseModel):
+    conversation_id: str
+    non_clinical_notice: str
+    suggestions: List[PeerCopilotSuggestion]
 
 class ListenerProfileUpdate(BaseModel):
     capacity_limit: Optional[int] = None

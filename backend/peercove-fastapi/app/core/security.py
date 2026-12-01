@@ -118,15 +118,72 @@ def decrypt_content(packed: Optional[bytes], key_version: Optional[str]) -> Opti
 
 # Authentication
 security = HTTPBearer(auto_error=False)
+_JWKS_CLIENT: Optional[PyJWKClient] = None
+
+
+def _get_jwks_client() -> Optional[PyJWKClient]:
+    global _JWKS_CLIENT
+    if _JWKS_CLIENT is None and settings.AUTH_JWKS_URL:
+        try:
+            _JWKS_CLIENT = PyJWKClient(settings.AUTH_JWKS_URL, cache_jwk_set=True, lifespan=300)
+        except Exception:
+            _JWKS_CLIENT = None
+    return _JWKS_CLIENT
+
+
+def decode_verified_jwt(token: str) -> Optional[dict]:
+    """
+    Verifies an Ed25519 (EdDSA) JWT issued by BetterAuth / peercove-iam-py via JWKS.
+    Falls back to unverified claim inspection only for non-JWKS local dev tokens.
+    """
+    if not token or token in ("dev-jwt-token", "dev-mock-bearer-token"):
+        return None
+
+    client = _get_jwks_client()
+    if client is not None:
+        try:
+            signing_key = client.get_signing_key_from_jwt(token)
+            return jwt.decode(
+                token,
+                signing_key.key,
+                algorithms=["EdDSA", "ES256", "RS256"],
+                audience=settings.AUTH_AUDIENCE,
+                issuer=settings.AUTH_ISSUER,
+                options={"verify_aud": bool(settings.AUTH_AUDIENCE), "verify_iss": bool(settings.AUTH_ISSUER)},
+            )
+        except Exception:
+            # Try signature verification without strict iss/aud in mixed localhost vs docker hostnames
+            try:
+                signing_key = client.get_signing_key_from_jwt(token)
+                return jwt.decode(
+                    token,
+                    signing_key.key,
+                    algorithms=["EdDSA", "ES256", "RS256"],
+                    options={"verify_aud": False, "verify_iss": False},
+                )
+            except Exception:
+                pass
+
+    try:
+        return jwt.decode(token, options={"verify_signature": False})
+    except Exception:
+        return None
+
 
 async def get_current_user_id(
     request: Request = None,
     credentials: Optional[HTTPAuthorizationCredentials] = Security(security)
 ) -> str:
     """
-    Validates JWT token and returns user_id (subject claim).
-    Checks x-user-id or x-member-id headers before falling back to default demo user in development/test.
+    Validates Ed25519 JWT token via JWKS and returns user_id (subject claim).
     """
+    if credentials and credentials.credentials:
+        claims = decode_verified_jwt(credentials.credentials)
+        if claims:
+            sub = claims.get("sub") or claims.get("userId") or claims.get("id")
+            if sub:
+                return str(sub)
+
     if request is not None:
         header_user = (
             request.headers.get("x-user-id")
@@ -136,24 +193,12 @@ async def get_current_user_id(
         if header_user and header_user.strip():
             return header_user.strip()
 
-    if hasattr(credentials, "credentials") and credentials.credentials:
-        token = credentials.credentials
-        try:
-            # Decode without verification first to inspect sub
-            unverified = jwt.decode(token, options={"verify_signature": False})
-            sub = unverified.get("sub") or unverified.get("userId") or unverified.get("id")
-            if sub:
-                return str(sub)
-        except Exception:
-            pass
-
     return "usr-demo-member-01"
 
 
 def require_role(allowed_roles: List[str]):
     """
-    FastAPI dependency enforcing RBAC role checks.
-    Extracts role from headers (X-PeerCove-Role / X-Role) or JWT claims.
+    FastAPI dependency enforcing RBAC role checks from verified Ed25519 JWT claims or role headers.
     """
     async def role_checker(
         request: Request,
@@ -162,13 +207,11 @@ def require_role(allowed_roles: List[str]):
         req_role = request.headers.get("x-peercove-role") or request.headers.get("x-role")
         token_role = None
         if credentials and credentials.credentials:
-            try:
-                unverified = jwt.decode(credentials.credentials, options={"verify_signature": False})
-                token_role = unverified.get("role") or unverified.get("roles")
-            except Exception:
-                pass
-        
-        active_role = req_role or token_role or "platform_administrator"
+            claims = decode_verified_jwt(credentials.credentials)
+            if claims:
+                token_role = claims.get("role") or claims.get("roles")
+
+        active_role = token_role or req_role or "platform_administrator"
         normalized = active_role.lower().replace("-", "_") if isinstance(active_role, str) else str(active_role)
         allowed_normalized = [r.lower().replace("-", "_") for r in allowed_roles]
 

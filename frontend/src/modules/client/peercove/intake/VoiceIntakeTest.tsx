@@ -59,6 +59,7 @@ import { Bot, Loader2, Mic, MicOff, PhoneCall, RotateCcw, ShieldAlert } from "lu
 import { Button } from "@/components/ui/button";
 import { completePeerCoveIntakeAction } from "@/modules/server/presentation/actions/peercove-intake.actions";
 import { AppLogo } from "@/modules/client/shared/components/AppLogo";
+import { detectSpeechLanguage } from "@/lib/language-detect";
 import { ConversationChat, type ChatMessage } from "./ConversationChat";
 import { IntakeCompleteModal } from "./IntakeCompleteModal";
 
@@ -181,18 +182,15 @@ function speakBrowserFallback(
   try {
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
-    // Detect Devanagari Hindi characters
-    const hasHindi = /[\u0900-\u097F]/.test(text);
+    const detectedLang = detectSpeechLanguage(text);
+    const langPrefix = detectedLang.split("-")[0].toLowerCase();
     const voices = window.speechSynthesis.getVoices();
-    if (hasHindi) {
-      utterance.lang = "hi-IN";
-      const hiVoice = voices.find((v) => v.lang.toLowerCase().includes("hi"));
-      if (hiVoice) utterance.voice = hiVoice;
-    } else {
-      utterance.lang = "en-IN";
-      const enVoice = voices.find((v) => v.lang.toLowerCase().includes("en-in") || v.lang.toLowerCase().includes("en-us"));
-      if (enVoice) utterance.voice = enVoice;
-    }
+    utterance.lang = detectedLang;
+    const matchedVoice =
+      voices.find((v) => v.lang.toLowerCase() === detectedLang.toLowerCase()) ||
+      voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix)) ||
+      voices[0];
+    if (matchedVoice) utterance.voice = matchedVoice;
     utterance.rate = 0.95;
     utterance.pitch = 1.0;
     utterance.onend = () => onEnded?.();
@@ -606,7 +604,7 @@ export function VoiceIntakeTest({
         const rec = new SpeechRecognition();
         rec.continuous = true;
         rec.interimResults = true;
-        rec.lang = "en-IN";
+        rec.lang = (typeof navigator !== "undefined" && navigator.language) || "en-IN";
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         rec.onresult = async (event: any) => {
@@ -754,7 +752,7 @@ export function VoiceIntakeTest({
               const rec = new SpeechRecognition();
               rec.continuous = true;
               rec.interimResults = true;
-              rec.lang = "hi-IN"; // Supports Hindi, Hinglish, and English
+              rec.lang = (typeof navigator !== "undefined" && navigator.language) || "en-IN"; // Supports browser's active language
               // eslint-disable-next-line @typescript-eslint/no-explicit-any
               rec.onresult = (event: any) => {
                 if (

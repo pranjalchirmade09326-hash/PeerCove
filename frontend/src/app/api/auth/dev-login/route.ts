@@ -32,7 +32,7 @@ const pgPool = new Pool({
     process.env.PEERCOVE_DATABASE_URL ||
     process.env.DATABASE_URL_PEERCOVE ||
     "postgresql://peercove:dev-only-change-me@localhost:5433/peercove?schema=public",
-  connectionTimeoutMillis: 200,
+  connectionTimeoutMillis: 1500,
   idleTimeoutMillis: 10000,
   max: 5,
 });
@@ -97,6 +97,20 @@ async function persistToPeerCoveDatabase(
       [userId]
     );
 
+    // 4b. If logging in as a peer listener, ensure listener_profiles row exists
+    if (dbRole === "listener") {
+      try {
+        await client.query(
+          `INSERT INTO listener_profiles (id, user_id, application_state, eligibility_state, capacity_limit, profile_languages, created_at, updated_at)
+           SELECT gen_random_uuid(), $1, 'approved', 'eligible', 3, ARRAY['English', 'Hindi'], NOW(), NOW()
+           WHERE NOT EXISTS (SELECT 1 FROM listener_profiles WHERE user_id = $1);`,
+          [userId]
+        );
+      } catch {
+        // Optional listener table check
+      }
+    }
+
     // 5. Optionally sync to iam."user" if the IAM schema exists
     try {
       await client.query(
@@ -134,8 +148,30 @@ export async function POST(req: Request) {
         ? body.name.trim()
         : email.split("@")[0].replace(/[-_.]/g, " ").replace(/\b\w/g, (c: string) => c.toUpperCase());
 
-    // Trigger database persistence in background without blocking instant HTTP redirect
-    persistToPeerCoveDatabase(email, name, dbRole).catch(() => {});
+    // Persist user, profile, and role assignment in PostgreSQL before returning
+    await persistToPeerCoveDatabase(email, name, dbRole).catch(() => {});
+
+    // Mint a real Ed25519 JWT & BetterAuth session from peercove-iam-py (:5001)
+    let issuedJwt = "dev-jwt-token";
+    let iamSetCookie: string | null = null;
+    try {
+      const iamBase = (process.env.BETTER_AUTH_URL || "http://127.0.0.1:5001").replace("localhost", "127.0.0.1");
+      const iamRes = await fetch(`${iamBase}/api/auth/dev-session`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ user_id: email, email, name, role: dbRole }),
+        signal: AbortSignal.timeout(1500),
+      });
+      if (iamRes.ok) {
+        const iamData = await iamRes.json();
+        if (typeof iamData?.token === "string" && iamData.token.includes(".")) {
+          issuedJwt = iamData.token;
+        }
+        iamSetCookie = iamRes.headers.get("set-cookie");
+      }
+    } catch {
+      // Graceful fallback if IAM service is momentarily offline
+    }
 
     const defaultRedirect = `/peercove/${roleKey}`;
     let redirectPath = (
@@ -166,7 +202,7 @@ export async function POST(req: Request) {
       },
       session: {
         id: `sess-${roleKey}-${Date.now()}`,
-        token: "dev-jwt-token",
+        token: issuedJwt,
         expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
@@ -203,16 +239,20 @@ export async function POST(req: Request) {
 
     const cookieStore = await cookies();
     cookieStore.set("peercove_session", JSON.stringify(sessionData), cookieOptions);
-    cookieStore.set("dev_token", "dev-jwt-token", cookieOptions);
+    cookieStore.set("dev_token", issuedJwt, cookieOptions);
     cookieStore.set("activeRoleRedirectUrl", fullRedirectUrl, cookieOptions);
 
     const response = NextResponse.json({
       success: true,
       redirectUrl: fullRedirectUrl,
+      jwtIssued: issuedJwt.includes("."),
       user: { email, name, role: roleKey, dbRole },
     });
     response.cookies.set("peercove_session", JSON.stringify(sessionData), cookieOptions);
-    response.cookies.set("dev_token", "dev-jwt-token", cookieOptions);
+    response.cookies.set("dev_token", issuedJwt, cookieOptions);
+    if (iamSetCookie) {
+      response.headers.append("Set-Cookie", iamSetCookie);
+    }
     return response;
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Failed to create session";

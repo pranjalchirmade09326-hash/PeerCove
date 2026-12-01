@@ -156,6 +156,12 @@ export function ListenerSessionRoomModal({
   const wsRef = useRef<WebSocket | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
 
+  // Non-Clinical Listener Copilot suggestions (US-020)
+  const [copilotSuggestions, setCopilotSuggestions] = useState<
+    Array<{ id: string; prompt: string; rationale: string; category: string }>
+  >([]);
+  const [isLoadingCopilot, setIsLoadingCopilot] = useState(false);
+
   // Deterministic Safety Sentinel State (<2ms)
   const [isCrisisTriggered, setIsCrisisTriggered] = useState(false);
   const [crisisMatchedKeyword, setCrisisMatchedKeyword] = useState<string | null>(null);
@@ -163,7 +169,8 @@ export function ListenerSessionRoomModal({
 
   const memberName = memberSession?.memberName || "Ananya Sharma (Member)";
   const memberTopic = memberSession?.topic || "Workplace Stress & Exhaustion";
-  const currentUserId = memberSession?.listenerId || "usr-demo-listener-01";
+  const [resolvedUserId, setResolvedUserId] = useState(memberSession?.listenerId || "usr-demo-listener-01");
+  const currentUserId = memberSession?.listenerId || resolvedUserId;
 
   // Pre-call hardware device and latency check
   const { deviceCheck } = useDeviceCheck(open && stage === "incoming");
@@ -329,7 +336,7 @@ export function ListenerSessionRoomModal({
     return () => clearInterval(interval);
   }, [open, stage]);
 
-  // WebSocket Connection Management for Live Room
+  // WebSocket Connection Management for Live Room (with authenticated JWT token)
   useEffect(() => {
     if (!open || stage !== "active" || !memberSession?.id) {
       if (wsRef.current) {
@@ -341,26 +348,44 @@ export function ListenerSessionRoomModal({
     }
 
     const convId = memberSession.id;
-    let wsUrl = "";
+    let ws: WebSocket | null = null;
+    let pingTimer: NodeJS.Timeout | null = null;
+    let cancelled = false;
 
-    if (typeof window !== "undefined") {
+    const connectWs = async () => {
+      let token = "";
+      let activeUserId = currentUserId;
+      let wsBaseUrl = "";
+      try {
+        const tokRes = await fetch("/api/peercove/peer/ws-token");
+        if (tokRes.ok) {
+          const tokData = await tokRes.json();
+          if (tokData.token) token = String(tokData.token);
+          if (tokData.userId && !memberSession?.listenerId) {
+            activeUserId = String(tokData.userId);
+            setResolvedUserId(activeUserId);
+          }
+          if (tokData.wsBaseUrl) wsBaseUrl = String(tokData.wsBaseUrl);
+        }
+      } catch {}
+
+      if (cancelled || typeof window === "undefined" || typeof WebSocket === "undefined") return;
+
       const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
       const hostname = window.location.hostname || "localhost";
       const port = process.env.NEXT_PUBLIC_FASTAPI_PORT || "8080";
-      wsUrl = `${protocol}//${hostname}:${port}/api/v1/peer/ws/${convId}?user_id=${currentUserId}`;
-    }
+      const base = wsBaseUrl || `${protocol}//${hostname}:${port}`;
+      const query = token
+        ? `token=${encodeURIComponent(token)}&user_id=${encodeURIComponent(activeUserId)}`
+        : `user_id=${encodeURIComponent(activeUserId)}`;
+      const wsUrl = `${base}/api/v1/peer/ws/${encodeURIComponent(convId)}?${query}`;
 
-    let ws: WebSocket | null = null;
-    let pingTimer: NodeJS.Timeout | null = null;
-
-    try {
-      if (typeof WebSocket !== "undefined" && wsUrl) {
+      try {
         ws = new WebSocket(wsUrl);
         wsRef.current = ws;
 
         ws.onopen = () => {
           setWsConnected(true);
-          // Heartbeat ping every 20s
           pingTimer = setInterval(() => {
             if (ws && ws.readyState === WebSocket.OPEN) {
               try {
@@ -375,23 +400,26 @@ export function ListenerSessionRoomModal({
             const data = JSON.parse(event.data);
             if (data.type === "new_message" && data.message) {
               const msg = data.message;
-              if (msg.sender_user_id !== currentUserId) {
+              if (msg.sender_user_id !== activeUserId) {
                 checkCrisisTripwire(msg.content);
-                setMessages((prev) => [
-                  ...prev,
-                  {
-                    id: msg.id || `m-${Date.now()}`,
-                    sender: "member",
-                    senderName: memberName,
-                    text: msg.content,
-                    time: msg.sent_at
-                      ? new Date(msg.sent_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-                      : new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-                  },
-                ]);
+                setMessages((prev) => {
+                  if (prev.some((m) => m.id === msg.id)) return prev;
+                  return [
+                    ...prev,
+                    {
+                      id: msg.id || `m-${Date.now()}`,
+                      sender: "member",
+                      senderName: memberName,
+                      text: msg.content,
+                      time: msg.sent_at
+                        ? new Date(msg.sent_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+                        : new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+                    },
+                  ];
+                });
               }
             } else if (data.type === "webrtc_signal") {
-              // WebRTC signal relay
+              // WebRTC signal relay hook
             } else if (data.type === "session_closed") {
               toast.info("Session Closed by Member", {
                 description: "Consultation concluded. Moving to debrief and SOAP documentation.",
@@ -405,25 +433,51 @@ export function ListenerSessionRoomModal({
 
         ws.onerror = () => setWsConnected(false);
         ws.onclose = () => setWsConnected(false);
+      } catch {
+        setWsConnected(false);
       }
-    } catch {
-      setWsConnected(false);
-    }
+    };
+
+    connectWs();
 
     return () => {
+      cancelled = true;
       if (pingTimer) clearInterval(pingTimer);
       if (ws) {
-        if (ws.readyState === WebSocket.OPEN) {
-          try {
-            ws.send(JSON.stringify({ type: "session_closed", conversation_id: convId }));
-          } catch {}
-        }
         ws.close();
         wsRef.current = null;
       }
       setWsConnected(false);
     };
-  }, [open, stage, memberSession?.id, currentUserId, memberName]);
+  }, [open, stage, memberSession?.id, memberSession?.listenerId, currentUserId, memberName]);
+
+  // Dynamic Non-Clinical Listener Copilot (US-020) refresh from FastAPI
+  useEffect(() => {
+    if (!open || stage !== "active" || !memberSession?.id) return;
+    let active = true;
+    setIsLoadingCopilot(true);
+    fetch("/api/peercove/listener/copilot", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        conversationId: memberSession.id,
+        topic: memberTopic,
+        recentMessages: messages.slice(-6).map((m) => ({ sender: m.sender, text: m.text })),
+      }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !Array.isArray(data?.suggestions)) return;
+        setCopilotSuggestions(data.suggestions);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setIsLoadingCopilot(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, stage, memberSession?.id, memberTopic, messages.length]);
 
   // Volunteer Cooldown countdown (60s decompression)
   useEffect(() => {
@@ -466,8 +520,8 @@ export function ListenerSessionRoomModal({
   };
 
   // In-call text message send with dual-channel relay
-  const handleSendMessage = () => {
-    const text = chatInput.trim();
+  const handleSendMessage = (overrideText?: string) => {
+    const text = (typeof overrideText === "string" ? overrideText : chatInput).trim();
     if (!text) return;
 
     checkCrisisTripwire(text);
@@ -482,7 +536,9 @@ export function ListenerSessionRoomModal({
       time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     };
     setMessages((prev) => [...prev, newMsg]);
-    setChatInput("");
+    if (typeof overrideText !== "string") {
+      setChatInput("");
+    }
 
     // 1. Transmit over WebSocket if connected
     let sentOverWs = false;
@@ -1036,7 +1092,7 @@ export function ListenerSessionRoomModal({
                   </button>
                 </div>
 
-                {/* Tab 0: AI Clinical Decision Support (CDS) & Live Copilot */}
+                {/* Tab 0: Non-Clinical Listener Copilot (US-020) */}
                 {activeTab === "copilot" && (
                   <div className="flex-1 flex flex-col space-y-3 min-h-0 overflow-y-auto pr-1 text-xs">
                     <div className="flex items-center justify-between pb-1 border-b border-slate-800 text-xs">
@@ -1046,87 +1102,87 @@ export function ListenerSessionRoomModal({
                       </span>
                       <div className="flex items-center gap-1.5">
                         <span className="size-2 rounded-full bg-emerald-400 animate-ping" />
-                        <span className="text-[10px] text-emerald-400 font-medium">Ambient AI Active</span>
+                        <span className="text-[10px] text-emerald-400 font-medium">
+                          {isLoadingCopilot ? "Refreshing..." : "Peer AI Ready"}
+                        </span>
                       </div>
                     </div>
 
                     <div className="p-2.5 rounded-xl bg-emerald-950/40 border border-emerald-900/60 text-slate-300 text-[11px] leading-relaxed">
                       <strong className="text-emerald-300 block mb-0.5">Peer Support Copilot (Review Before Sending)</strong>
-                      The AI is analyzing the conversation in background and suggesting targeted questions to ask the patient.
+                      Non-clinical active-listening prompts tailored from this peer conversation — no diagnosis, treatment, or clinical advice.
                     </div>
 
-                    {/* Suggested Questions List */}
+                    {/* Suggested Non-Clinical Prompts List */}
                     <div className="space-y-2">
                       <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                        Suggested Questions to Ask Patient
+                        Suggested Peer Reflections (Review Before Sending)
                       </span>
 
-                      {[
-                        {
-                          id: "q-1",
-                          question: "Can you describe when the tension headaches and anxiety first escalated?",
-                          rationale: "Establish symptom onset & temporal timeline",
-                          context: "Subjective History",
-                        },
-                        {
-                          id: "q-2",
-                          question: "Have you noticed any physical triggers, palpitations, or disrupted sleep patterns?",
-                          rationale: "Screen for somatic autonomic arousal & insomnia",
-                          context: "Clinical Observation",
-                        },
-                        {
-                          id: "q-3",
-                          question: "Have you tried any over-the-counter medications like Acetaminophen or relaxation exercises?",
-                          rationale: "Review medication history & prior coping strategies",
-                          context: "Medication & Care Plan",
-                        },
-                        {
-                          id: "q-4",
-                          question: "How are these symptoms impacting your work hours and concentration during the day?",
-                          rationale: "Assess functional impairment level",
-                          context: "Assessment Context",
-                        },
-                      ].map((item) => (
+                      {(copilotSuggestions.length > 0
+                        ? copilotSuggestions
+                        : [
+                            {
+                              id: "q-1",
+                              prompt: "It sounds like you have been carrying heavy expectations all week. Which single weight feels heaviest today?",
+                              rationale: "Validates strain and helps pace the conversation without fixing",
+                              category: "Validation & Pacing",
+                            },
+                            {
+                              id: "q-2",
+                              prompt: "Would you like to pause together for two slow 4-7-8 breaths right here before we talk further?",
+                              rationale: "Offers collaborative somatic grounding in-the-moment",
+                              category: "Somatic Grounding",
+                            },
+                            {
+                              id: "q-3",
+                              prompt: "Even with everything on your plate, you showed up here today — what small comfort helps you unwind tonight?",
+                              rationale: "Highlights everyday peer resilience anchors",
+                              category: "Strengths Affirmation",
+                            },
+                          ]
+                      ).map((item) => (
                         <div
                           key={item.id}
                           className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 hover:border-emerald-600/50 transition-all space-y-2"
                         >
                           <div className="flex items-start justify-between gap-2">
                             <p className="font-medium text-slate-200 text-xs leading-snug">
-                              &ldquo;{item.question}&rdquo;
+                              &ldquo;{item.prompt}&rdquo;
                             </p>
                             <Badge variant="outline" className="text-[9px] border-slate-700 text-slate-400 shrink-0">
-                              {item.context}
+                              {item.category}
                             </Badge>
                           </div>
                           <p className="text-[10px] text-slate-400 italic">
-                            CDS Rationale: {item.rationale}
+                            Peer Rationale: {item.rationale}
                           </p>
-                          <div className="flex items-center gap-2 pt-1">
+                          <div className="flex items-center gap-2 pt-1 flex-wrap">
                             <button
                               type="button"
                               onClick={() => {
-                                setMessages((prev) => [
-                                  ...prev,
-                                  {
-                                    id: `msg-${Date.now()}`,
-                                    sender: "listener",
-                                    senderName: "You (Peer Listener)",
-                                    text: item.question,
-                                    time: "Just now",
-                                  },
-                                ]);
-                                toast.success("Question prompted to patient chat!");
+                                setChatInput(item.prompt);
+                                toast.info("Loaded into message draft for review");
                               }}
-                              className="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-[11px] font-semibold transition-all"
+                              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 text-[11px] font-semibold transition-all"
                             >
-                              Ask Patient
+                              Review in Draft
                             </button>
                             <button
                               type="button"
                               onClick={() => {
-                                setSoapSubjective((prev) => `${prev}\n- Inquired: "${item.question}"`);
-                                toast.info("Added to SOAP Subjective notes!");
+                                handleSendMessage(item.prompt);
+                                toast.success("Reflection sent to member!");
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-[11px] font-semibold transition-all"
+                            >
+                              Send Now
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSoapSubjective((prev) => `${prev ? `${prev}\n` : ""}- Prompted: "${item.prompt}"`);
+                                toast.info("Added to SOAP reflection notes!");
                               }}
                               className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] transition-all"
                             >
@@ -1137,19 +1193,21 @@ export function ListenerSessionRoomModal({
                       ))}
                     </div>
 
-                    {/* Ambient AI Transcription Context */}
+                    {/* Live Room Notes Context */}
                     <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5">
                       <div className="flex items-center justify-between">
-                        <span className="font-semibold text-teal-400 text-[11px]">Ambient AI Voice Capture</span>
+                        <span className="font-semibold text-teal-400 text-[11px]">Latest Member Context</span>
                         <Badge variant="outline" className="text-[9px] border-teal-800 text-teal-300">
-                          Automated Transcription
+                          AES-256-GCM Encrypted
                         </Badge>
                       </div>
                       <p className="text-[11px] text-slate-300 leading-relaxed font-mono">
-                        [01:12] Patient: &ldquo;The work pressure has been continuous, causing frequent headaches.&rdquo;
+                        {messages.filter((m) => m.sender === "member").slice(-1)[0]?.text
+                          ? `Member: "${messages.filter((m) => m.sender === "member").slice(-1)[0].text}"`
+                          : `Topic: "${memberTopic}"`}
                       </p>
                       <p className="text-[10px] text-slate-400">
-                        Voice capture is being transcribed automatically in background for post-consultation SOAP note generation.
+                        Use non-clinical active listening cues to guide your post-session SOAP reflection.
                       </p>
                     </div>
                   </div>
@@ -1269,7 +1327,7 @@ export function ListenerSessionRoomModal({
                       />
                       <Button
                         size="icon"
-                        onClick={handleSendMessage}
+                        onClick={() => handleSendMessage()}
                         className="size-9 rounded-xl bg-teal-700 hover:bg-teal-800 text-white shrink-0"
                       >
                         <Send className="size-3.5" />

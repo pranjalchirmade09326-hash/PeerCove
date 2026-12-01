@@ -42,6 +42,18 @@ export async function POST(
   } catch (err: any) {
     const msg = String(err?.message || "");
 
+    if (msg.includes("COOLDOWN_ACTIVE")) {
+      const remMatch = /COOLDOWN_ACTIVE:(\d+)/.exec(msg);
+      const cooldownRemainingSeconds = remMatch ? Number(remMatch[1]) : 60;
+      return NextResponse.json(
+        {
+          detail: "COOLDOWN_ACTIVE",
+          cooldownRemainingSeconds,
+          message: `Mandatory caregiver decompression cooldown active (${cooldownRemainingSeconds}s remaining).`,
+        },
+        { status: 409 }
+      );
+    }
     if (msg.includes("REQUEST_ALREADY_CLAIMED")) {
       return NextResponse.json({ detail: "REQUEST_ALREADY_CLAIMED" }, { status: 409 });
     }

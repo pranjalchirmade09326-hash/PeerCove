@@ -1,9 +1,13 @@
-from fastapi import APIRouter, Depends
+import asyncio
+import json
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from typing import Literal, Optional
 from datetime import datetime, timezone
 import uuid
 from app.core.security import get_current_user_id
+from app.core.realtime import member_event_bus
 from app.schemas.member import MemberProfileUpdate, MemberPreferencesUpdate
 from app.services.member_service import MemberService, get_member_service
 
@@ -162,3 +166,36 @@ async def update_notification_preferences(
     prefs["updated_at"] = datetime.now(timezone.utc).isoformat()
     _NOTIFICATION_PREFS[user_id] = prefs
     return prefs
+
+
+@router.get("/members/me/stream")
+async def stream_member_events(
+    request: Request,
+    user_id: str = Depends(get_current_user_id),
+):
+    """Real-time SSE stream notifying the member sanctuary whenever PostgreSQL state mutates."""
+    queue = member_event_bus.subscribe(user_id)
+
+    async def event_generator():
+        try:
+            init_evt = json.dumps({"type": "connected", "userId": user_id, "timestamp": datetime.now(timezone.utc).isoformat()})
+            yield f"data: {init_evt}\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    evt = await asyncio.wait_for(queue.get(), timeout=20.0)
+                    yield f"data: {json.dumps(evt)}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            member_event_bus.unsubscribe(user_id, queue)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+        },
+    )

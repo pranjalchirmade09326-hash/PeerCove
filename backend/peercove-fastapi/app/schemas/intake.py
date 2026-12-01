@@ -5,10 +5,21 @@ from datetime import datetime
 class IntakeCreate(BaseModel):
     channel: str = "text"
     locale: str = "en"
+    consentId: Optional[str] = None
+
+
+class IntakeUpdate(BaseModel):
+    status: str = "completed"
+
 
 class IntakeResponseCreate(BaseModel):
-    question_id: str
-    response: str
+    # Support both legacy ({question_id, response}) and completePeerCoveIntakeAction payloads
+    question_id: Optional[str] = None
+    response: Optional[str] = None
+    sequenceNo: Optional[int] = None
+    responseState: Optional[str] = "answered"
+    sourceType: Optional[str] = "member"
+    content: Optional[str] = None
 
 class IntakeSessionResponse(BaseModel):
     id: str

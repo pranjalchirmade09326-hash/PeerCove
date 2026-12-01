@@ -5,8 +5,11 @@ import { getServerSession } from "@/modules/server/auth/get-session";
 
 export interface MemberSummary {
   checkinsThisWeek: number;
+  streakDays?: number;
   savedReflections: number;
   activeGoals: number;
+  activeGoalsCount?: number;
+  companionThreadsCount?: number;
   openSupportRequests: number;
   openConversations: number;
   queuedNotifications: number;
@@ -33,6 +36,14 @@ export interface MemberSummary {
     started_at: string;
     listener_name?: string;
     note?: string;
+  }[];
+  recentIntakes?: {
+    id: string;
+    channel: string;
+    status: string;
+    locale: string;
+    started_at: string;
+    completed_at?: string | null;
   }[];
   activeGoalsList?: {
     id: string;
@@ -189,10 +200,10 @@ export async function loadMemberOverviewData(): Promise<MemberOverviewData | nul
 
   const [summary, supportRequests, conversations, intakes, moods, reflections, goals, notifications, followups] =
     await Promise.all([
-      load(() => request<MemberSummary>("/api/v1/members/me/summary")),
+      load(() => request<MemberSummary & { activeGoals?: any }>("/api/v1/members/me/summary")),
       load(() => request<MemberSupportRequest[]>("/api/v1/peer/match-requests")),
       load(() => request<MemberConversation[]>("/api/v1/peer/conversations")),
-      load(() => request<IntakePage>("/api/v1/intakes?limit=10")),
+      load(() => request<IntakePage | MemberIntake[]>("/api/v1/intakes?limit=10")),
       load(() => request<MemberMood[]>("/api/v1/wellbeing/moods")),
       load(() => request<MemberReflection[]>("/api/v1/wellbeing/reflections")),
       load(() => request<MemberGoal[]>("/api/v1/wellbeing/goals")),
@@ -294,11 +305,24 @@ export async function loadMemberOverviewData(): Promise<MemberOverviewData | nul
     };
   }
 
+  const normalizedSummary: MemberSummary = {
+    ...summary,
+    activeGoals:
+      typeof summary.activeGoalsCount === "number"
+        ? summary.activeGoalsCount
+        : Array.isArray(summary.activeGoals)
+          ? summary.activeGoals.length
+          : summary.activeGoals ?? 0,
+    activeGoalsList: Array.isArray(summary.activeGoals)
+      ? summary.activeGoals
+      : summary.activeGoalsList,
+  };
+
   return {
-    summary,
+    summary: normalizedSummary,
     supportRequests: supportRequests ?? [],
     conversations: conversations ?? [],
-    intakes: intakes?.items ?? [],
+    intakes: Array.isArray(intakes) ? intakes : (intakes?.items ?? []),
     moods: moods ?? [],
     reflections: reflections ?? [],
     goals: goals ?? [],

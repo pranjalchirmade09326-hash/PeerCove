@@ -16,7 +16,7 @@ export async function POST(req: NextRequest) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         text: text.slice(0, 500),
-        target_language_code: body.target_language_code || "hi-IN",
+        target_language_code: body.target_language_code || "auto",
         speaker: body.speaker || "priya",
       }),
     });

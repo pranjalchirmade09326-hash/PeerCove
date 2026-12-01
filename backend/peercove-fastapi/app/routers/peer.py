@@ -1,4 +1,8 @@
-from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
+import asyncio
+import json
+from fastapi import APIRouter, Depends, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import StreamingResponse
+from app.core.realtime import peer_queue_event_bus
 from app.core.security import get_current_user_id
 from app.core.websocket_manager import manager
 from app.schemas.peer import (
@@ -8,6 +12,7 @@ from app.schemas.peer import (
     SoapNoteCreate,
     ListenerProfileUpdate,
     FeedbackCreate,
+    PeerCopilotRequest,
 )
 from app.services.peer_service import PeerService, get_peer_service
 from typing import Dict, Any, Optional
@@ -159,6 +164,55 @@ async def save_soap_note(
     service: PeerService = Depends(get_peer_service),
 ):
     return await service.save_soap_note(user_id, conversation_id, payload)
+
+
+@router.get("/peer/conversations/{conversation_id}/soap")
+async def get_soap_note(
+    conversation_id: str,
+    user_id: str = Depends(get_current_user_id),
+    service: PeerService = Depends(get_peer_service),
+):
+    return await service.get_soap_note(user_id, conversation_id)
+
+
+@router.post("/peer/conversations/{conversation_id}/copilot")
+async def suggest_copilot_prompts(
+    conversation_id: str,
+    payload: PeerCopilotRequest,
+    user_id: str = Depends(get_current_user_id),
+    service: PeerService = Depends(get_peer_service),
+):
+    return await service.suggest_copilot_prompts(user_id, conversation_id, payload)
+
+
+@router.get("/peer/stream")
+async def stream_peer_queue_events(request: Request):
+    """Real-time SSE stream for Peer Listener queue & match status events."""
+    queue = peer_queue_event_bus.subscribe()
+
+    async def event_generator():
+        try:
+            yield f"data: {json.dumps({'type': 'connected'})}\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    payload = await asyncio.wait_for(queue.get(), timeout=20.0)
+                    yield f"data: {json.dumps(payload)}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            peer_queue_event_bus.unsubscribe(queue)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.put("/peer/listeners/me")

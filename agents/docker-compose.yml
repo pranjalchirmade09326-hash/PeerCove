@@ -5,6 +5,7 @@ services:
     container_name: peercove-agents
     volumes:
       - ./src:/app/src
+      - ./.env:/app/.env:ro
     ports:
       - "8018:8018"
     env_file:

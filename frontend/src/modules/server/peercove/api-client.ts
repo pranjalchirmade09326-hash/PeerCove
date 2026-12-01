@@ -33,9 +33,9 @@ async function requestBetterAuth(path: string): Promise<Response> {
   }
   const cookie = (await headers()).get("cookie") ?? "";
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 150); // Ultra-fast 150ms timeout
+  const timeoutId = setTimeout(() => controller.abort(), 1200);
   try {
-    return await fetch(new URL(path, authUrl), {
+    return await fetch(new URL(path, authUrl.replace("localhost", "127.0.0.1")), {
       headers: { cookie },
       cache: "no-store",
       signal: controller.signal,
@@ -103,6 +103,16 @@ export async function getPeerCoveAuthSession(): Promise<BetterAuthIdentity | nul
 }
 
 async function getPeerCoveBearerToken(expectedUserId: string): Promise<string> {
+  try {
+    const serverSession = await getServerSession();
+    const sessionToken = serverSession?.session?.token;
+    if (typeof sessionToken === "string" && sessionToken.split(".").length === 3) {
+      return sessionToken;
+    }
+  } catch {
+    // Continue to IAM token lookup
+  }
+
   try {
     const response = await requestBetterAuth("/api/auth/token");
     if (!response.ok) {

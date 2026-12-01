@@ -1,17 +1,19 @@
 import { headers, cookies } from "next/headers";
 
 export async function getAuthToken(): Promise<string> {
-  // 1. Check local session dev token cookie first
+  // 1. Check real Ed25519 JWT stored in dev_token cookie
   try {
     const cookieStore = await cookies();
     const devToken = cookieStore.get("dev_token");
-    if (devToken?.value) return devToken.value;
+    if (devToken?.value && devToken.value.split(".").length === 3) {
+      return devToken.value;
+    }
   } catch {
     // Continue
   }
 
   // 2. Fetch from BetterAuth / IAM server
-  const iamBase = process.env.BETTER_AUTH_URL || "http://localhost:5001";
+  const iamBase = (process.env.BETTER_AUTH_URL || "http://127.0.0.1:5001").replace("localhost", "127.0.0.1");
   try {
     let cookie = "";
     try {

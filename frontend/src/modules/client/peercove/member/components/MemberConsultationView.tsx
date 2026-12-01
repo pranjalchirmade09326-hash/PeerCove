@@ -192,8 +192,37 @@ export function MemberConsultationView() {
       }
     }, 2000);
 
+    // Real-time SSE push for instantaneous match acceptance updates
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource("/api/peercove/peer/stream");
+      es.onmessage = (event) => {
+        try {
+          const payload = JSON.parse(event.data);
+          if (
+            payload?.type === "match_request_claimed" &&
+            payload?.data?.request_id === activeRequestId &&
+            payload?.data?.conversation_id
+          ) {
+            queueSM.current.match(
+              {
+                id: String(payload.data.listener_id || "l-peer"),
+                name: queuedDetails?.listenerName || "Verified Peer Listener",
+                rating: 4.9,
+              },
+              String(payload.data.conversation_id)
+            );
+            handleMatchSuccessful(String(payload.data.conversation_id), {
+              display_name: queuedDetails?.listenerName || "Verified Peer Listener",
+            });
+          }
+        } catch {}
+      };
+    } catch {}
+
     return () => {
       clearInterval(pollInterval);
+      if (es) es.close();
     };
   }, [queueState, activeRequestId, queuedDetails]);
 

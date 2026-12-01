@@ -163,6 +163,10 @@ export function ListenerDashboardView({
           } else if (pData.availability !== undefined) {
             setIsAvailable(pData.availability === "available");
           }
+          if (pData.inCooldown && Number(pData.cooldownRemainingSeconds) > 0) {
+            setCooldownActive(true);
+            setCooldownSeconds(Number(pData.cooldownRemainingSeconds));
+          }
         }
       } catch {
         // Fallback to initialAvailable prop
@@ -216,7 +220,7 @@ export function ListenerDashboardView({
 
             // If activeRes was empty or failed, also check conversations for waiting items
             if (activeWaiting.length === 0) {
-              const waitingFromConvs = data
+              const waitingFromConvs: TQueueMember[] = data
                 .filter((item: any) => item.status !== "completed")
                 .map((item: any, idx: number) => ({
                   id: item.id || `req-${idx}`,
@@ -224,8 +228,8 @@ export function ListenerDashboardView({
                   topic: item.note || item.topic || "Work stress & active listening support",
                   waitingMinutes: item.waitingMinutes || (idx + 1) * 3,
                   channel: (item.channel === "voice" || item.channel === "video") ? item.channel : "chat",
-                  urgency: "routine",
-                  status: "waiting",
+                  urgency: "routine" as const,
+                  status: "waiting" as const,
                 }));
               activeWaiting = waitingFromConvs;
             }
@@ -240,6 +244,33 @@ export function ListenerDashboardView({
       }
     }
     loadInitialData();
+
+    // Real-time Queue SSE Subscription
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource("/api/peercove/peer/stream");
+      es.onmessage = (event) => {
+        try {
+          const payload = JSON.parse(event.data);
+          if (
+            [
+              "match_request_created",
+              "match_request_claimed",
+              "match_request_cancelled",
+              "session_closed",
+              "soap_saved",
+              "listener_availability_changed",
+            ].includes(payload?.type)
+          ) {
+            loadInitialData();
+          }
+        } catch {}
+      };
+    } catch {}
+
+    return () => {
+      if (es) es.close();
+    };
   }, []);
 
   // Modals state
@@ -402,7 +433,7 @@ export function ListenerDashboardView({
               }));
 
             if (activeWaiting.length === 0) {
-              const waitingFromConvs = data
+              const waitingFromConvs: TQueueMember[] = data
                 .filter((item: any) => item.status !== "completed")
                 .map((item: any, idx: number) => ({
                   id: item.id || `req-${idx}`,
@@ -410,8 +441,8 @@ export function ListenerDashboardView({
                   topic: item.note || item.topic || "Work stress & active listening support",
                   waitingMinutes: item.waitingMinutes || (idx + 1) * 3,
                   channel: (item.channel === "voice" || item.channel === "video") ? item.channel : "chat",
-                  urgency: "routine",
-                  status: "waiting",
+                  urgency: "routine" as const,
+                  status: "waiting" as const,
                 }));
               activeWaiting = waitingFromConvs;
             }
@@ -566,7 +597,14 @@ export function ListenerDashboardView({
           setQueue((prev) => prev.filter((m) => m.id !== member.id));
           const errData = await res.json().catch(() => ({}));
           const detail = errData.detail || "";
-          if (detail.includes("CLAIMED")) {
+          if (detail.includes("COOLDOWN_ACTIVE")) {
+            const secs = Number(errData.cooldownRemainingSeconds || 60);
+            setCooldownActive(true);
+            setCooldownSeconds(secs);
+            toast.warning("Mandatory Cooldown Active", {
+              description: `Please wait ${secs}s before accepting a new member request.`,
+            });
+          } else if (detail.includes("CLAIMED")) {
             toast.error("Request Already Claimed", {
               description: "Another listener in your pod claimed this session. Refreshing queue...",
             });

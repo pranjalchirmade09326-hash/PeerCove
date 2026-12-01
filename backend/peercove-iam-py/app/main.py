@@ -137,6 +137,13 @@ class SignInBody(BaseModel):
     password: str = Field(min_length=1, max_length=128)
 
 
+class DevSessionBody(BaseModel):
+    email: str = Field(pattern=EMAIL_PATTERN, max_length=254)
+    name: str = Field(min_length=1, max_length=120)
+    role: str = Field(default="member", max_length=64)
+    user_id: str | None = None
+
+
 def _error(status: int, code: str, message: str) -> JSONResponse:
     return JSONResponse({"code": code, "message": message}, status_code=status)
 
@@ -235,6 +242,43 @@ async def get_token(request: Request):
             return {"token": await mint_jwt(demo_user)}
         raise HTTPException(401, "Unauthorized")
     return {"token": await mint_jwt(dict(row))}
+
+
+@app.post("/api/auth/dev-session")
+async def create_dev_session(body: DevSessionBody, request: Request, response: Response):
+    """Issues a real BetterAuth session cookie + signed Ed25519 JWT for dev/demo login."""
+    if settings.is_production:
+        raise HTTPException(404, "Endpoint not found")
+
+    email = body.email.lower().strip()
+    user_id = (body.user_id or email).strip()
+    now = _now()
+    existing = await pool().fetchrow('SELECT * FROM "user" WHERE email = $1', email)
+    if existing is None:
+        await pool().execute(
+            'INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt", role, banned) '
+            "VALUES ($1,$2,$3,true,$4,$4,$5,false)",
+            user_id,
+            body.name,
+            email,
+            now,
+            body.role,
+        )
+        row = await pool().fetchrow('SELECT * FROM "user" WHERE id = $1', user_id)
+    else:
+        await pool().execute(
+            'UPDATE "user" SET name = $1, role = $2, "updatedAt" = $3 WHERE id = $4',
+            body.name,
+            body.role,
+            now,
+            existing["id"],
+        )
+        row = await pool().fetchrow('SELECT * FROM "user" WHERE id = $1', existing["id"])
+
+    session_token = await _create_session(request, row["id"])
+    _set_session_cookie(response, session_token)
+    jwt_token = await mint_jwt(dict(row))
+    return {"token": jwt_token, "session_token": session_token, "user": _public_user(row)}
 
 
 @app.get("/api/auth/jwks")

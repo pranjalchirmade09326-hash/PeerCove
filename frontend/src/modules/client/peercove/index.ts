@@ -15,7 +15,7 @@ export * from "./member/components/MemberJournalView";
 export * from "./member/components/MemberGoalsView";
 export * from "./member/components/BookSessionModal";
 export * from "./member/components/MemberMatchingQueueModal";
-export * from "./member/components/MemberSessionRoomModal";
+export { MemberSessionRoomModal } from "./member/components/MemberSessionRoomModal";
 export * from "./member/components/MemberReportModal";
 
 // Listener Workspace & Peer Listener Workflows
@@ -24,7 +24,7 @@ export * from "./listener/components/ListenerConsultationsView";
 export * from "./listener/components/ListenerReviewModal";
 export * from "./listener/components/ListenerMembersView";
 export * from "./listener/components/ListenerProfileView";
-export * from "./listener/components/ListenerSessionRoomModal";
+export { ListenerSessionRoomModal } from "./listener/components/ListenerSessionRoomModal";
 export * from "./listener/components/MemberIntakeViewModal";
 
 // Other Roles

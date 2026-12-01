@@ -8,7 +8,7 @@ from app.core.config import settings
 from app.core.init_db import init_and_seed_db
 from app.core.database import AsyncSessionLocal
 from app.services.peer_service import PeerService
-from app.routers import health, dashboards, member, wellbeing, intakes, peer, operations, admins, supervisors, safetys, mcp, workflows
+from app.routers import health, dashboards, member, wellbeing, intakes, peer, operations, admins, supervisors, safetys, mcp, workflows, companion, orchestration
 
 sweeper_logger = logging.getLogger("peercove.sweeper")
 
@@ -79,6 +79,8 @@ app.include_router(safetys.router)
 app.include_router(safetys.safety_alias_router)
 app.include_router(mcp.router)
 app.include_router(workflows.router)
+app.include_router(companion.router)
+app.include_router(orchestration.router)
 
 @app.get("/api-docs", include_in_schema=False)
 async def api_docs_redirect():

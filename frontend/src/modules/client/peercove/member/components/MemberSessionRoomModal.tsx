@@ -174,7 +174,8 @@ export function MemberSessionRoomModal({
 
   const listenerName = session?.listenerName || "Priya Verma (Empathetic)";
   const listenerShortName = listenerName.split(" ")[0] || "Priya";
-  const currentUserId = session?.memberId || "usr-demo-member-01";
+  const [resolvedUserId, setResolvedUserId] = useState(session?.memberId || "usr-demo-member-01");
+  const currentUserId = session?.memberId || resolvedUserId;
 
   // Pre-call hardware device and network readiness check
   const { deviceCheck } = useDeviceCheck(isModalOpen && stage === "connecting");
@@ -258,7 +259,7 @@ export function MemberSessionRoomModal({
       .catch(() => {});
   }, [isModalOpen, session?.id, currentUserId, listenerShortName]);
 
-  // WebSocket Connection Management for Live Room
+  // WebSocket Connection Management for Live Room (with authenticated JWT token)
   useEffect(() => {
     if (!isModalOpen || stage !== "active" || !session?.id) {
       if (wsRef.current) {
@@ -270,26 +271,44 @@ export function MemberSessionRoomModal({
     }
 
     const convId = session.id;
-    let wsUrl = "";
+    let ws: WebSocket | null = null;
+    let pingTimer: NodeJS.Timeout | null = null;
+    let cancelled = false;
 
-    if (typeof window !== "undefined") {
+    const connectWs = async () => {
+      let token = "";
+      let activeUserId = currentUserId;
+      let wsBaseUrl = "";
+      try {
+        const tokRes = await fetch("/api/peercove/peer/ws-token");
+        if (tokRes.ok) {
+          const tokData = await tokRes.json();
+          if (tokData.token) token = String(tokData.token);
+          if (tokData.userId && !session?.memberId) {
+            activeUserId = String(tokData.userId);
+            setResolvedUserId(activeUserId);
+          }
+          if (tokData.wsBaseUrl) wsBaseUrl = String(tokData.wsBaseUrl);
+        }
+      } catch {}
+
+      if (cancelled || typeof window === "undefined" || typeof WebSocket === "undefined") return;
+
       const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
       const hostname = window.location.hostname || "localhost";
       const port = process.env.NEXT_PUBLIC_FASTAPI_PORT || "8080";
-      wsUrl = `${protocol}//${hostname}:${port}/api/v1/peer/ws/${convId}?user_id=${currentUserId}`;
-    }
+      const base = wsBaseUrl || `${protocol}//${hostname}:${port}`;
+      const query = token
+        ? `token=${encodeURIComponent(token)}&user_id=${encodeURIComponent(activeUserId)}`
+        : `user_id=${encodeURIComponent(activeUserId)}`;
+      const wsUrl = `${base}/api/v1/peer/ws/${encodeURIComponent(convId)}?${query}`;
 
-    let ws: WebSocket | null = null;
-    let pingTimer: NodeJS.Timeout | null = null;
-
-    try {
-      if (typeof WebSocket !== "undefined" && wsUrl) {
+      try {
         ws = new WebSocket(wsUrl);
         wsRef.current = ws;
 
         ws.onopen = () => {
           setWsConnected(true);
-          // Ping heartbeat every 20s
           pingTimer = setInterval(() => {
             if (ws && ws.readyState === WebSocket.OPEN) {
               try {
@@ -304,19 +323,22 @@ export function MemberSessionRoomModal({
             const data = JSON.parse(event.data);
             if (data.type === "new_message" && data.message) {
               const msg = data.message;
-              if (msg.sender_user_id !== currentUserId) {
-                setDialogue((prev) => [
-                  ...prev,
-                  {
-                    id: msg.id || `l-${Date.now()}`,
-                    speaker: "listener",
-                    speakerName: listenerShortName,
-                    text: msg.content,
-                    time: msg.sent_at
-                      ? new Date(msg.sent_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-                      : new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-                  },
-                ]);
+              if (msg.sender_user_id !== activeUserId) {
+                setDialogue((prev) => {
+                  if (prev.some((d) => d.id === msg.id)) return prev;
+                  return [
+                    ...prev,
+                    {
+                      id: msg.id || `l-${Date.now()}`,
+                      speaker: "listener",
+                      speakerName: listenerShortName,
+                      text: msg.content,
+                      time: msg.sent_at
+                        ? new Date(msg.sent_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+                        : new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+                    },
+                  ];
+                });
                 setIsListenerSpeaking(false);
               }
             } else if (data.type === "session_closed") {
@@ -330,32 +352,25 @@ export function MemberSessionRoomModal({
           } catch {}
         };
 
-        ws.onerror = () => {
-          setWsConnected(false);
-        };
-
-        ws.onclose = () => {
-          setWsConnected(false);
-        };
+        ws.onerror = () => setWsConnected(false);
+        ws.onclose = () => setWsConnected(false);
+      } catch {
+        setWsConnected(false);
       }
-    } catch {
-      setWsConnected(false);
-    }
+    };
+
+    connectWs();
 
     return () => {
+      cancelled = true;
       if (pingTimer) clearInterval(pingTimer);
       if (ws) {
-        if (ws.readyState === WebSocket.OPEN) {
-          try {
-            ws.send(JSON.stringify({ type: "session_closed", conversation_id: convId }));
-          } catch {}
-        }
         ws.close();
         wsRef.current = null;
       }
       setWsConnected(false);
     };
-  }, [isModalOpen, stage, session?.id, listenerShortName]);
+  }, [isModalOpen, stage, session?.id, session?.memberId, currentUserId, listenerShortName]);
 
   // Scroll to bottom whenever dialogue updates
   useEffect(() => {
@@ -616,8 +631,9 @@ export function MemberSessionRoomModal({
         }),
       }).catch((e) => console.warn("Backend close error:", e));
 
-      // 2. Record feedback for listener in PostgreSQL listener_feedback table
-      await fetch(`/api/peercove/member/conversations/${convId}/feedback`, {
+      // 2. Record feedback + atomic MoodEntry & JournalEntry in PostgreSQL
+      let fbData: { mood_entry_id?: string | null; journal_entry_id?: string | null } = {};
+      const fbRes = await fetch(`/api/peercove/member/conversations/${convId}/feedback`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -627,27 +643,35 @@ export function MemberSessionRoomModal({
           post_mood_label: postMoodLabel,
           sync_to_journal: syncToJournal,
         }),
-      }).catch((e) => console.warn("Backend feedback error:", e));
+      }).catch((e) => {
+        console.warn("Backend feedback error:", e);
+        return null;
+      });
+      if (fbRes && fbRes.ok) {
+        fbData = await fbRes.json().catch(() => ({}));
+      }
 
-      // 3. Persist post-session mood rating to PostgreSQL
-      await fetch("/api/peercove/member/moods", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          mood_score: postMoodRating,
-          scale_value: postMoodRating,
-          mood_code: postMoodRating >= 8 ? "peaceful" : postMoodRating >= 6 ? "calm" : postMoodRating >= 4 ? "neutral" : "stressed",
-          valence: postMoodRating >= 7 ? "positive" : postMoodRating >= 5 ? "neutral" : "negative",
-          arousal: "calm",
-          primary_emotion: postMoodLabel,
-          energy_level: 6,
-          notes: `Post-consultation reflection with ${listenerShortName}. Rating: ${starRating}★. ${gratitudeNote}`.trim(),
-          note: `Post-consultation reflection with ${listenerShortName}. Rating: ${starRating}★. ${gratitudeNote}`.trim(),
-        }),
-      }).catch((e) => console.warn("Backend mood save error:", e));
+      // 3. Fallback mood persist only if /feedback did not already create mood_entry_id
+      if (!fbData?.mood_entry_id) {
+        await fetch("/api/peercove/member/moods", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mood_score: postMoodRating,
+            scale_value: postMoodRating,
+            mood_code: postMoodRating >= 8 ? "peaceful" : postMoodRating >= 6 ? "calm" : postMoodRating >= 4 ? "neutral" : "stressed",
+            valence: postMoodRating >= 7 ? "positive" : postMoodRating >= 5 ? "neutral" : "negative",
+            arousal: "calm",
+            primary_emotion: postMoodLabel,
+            energy_level: 6,
+            notes: `Post-consultation reflection with ${listenerShortName}. Rating: ${starRating}★. ${gratitudeNote}`.trim(),
+            note: `Post-consultation reflection with ${listenerShortName}. Rating: ${starRating}★. ${gratitudeNote}`.trim(),
+          }),
+        }).catch((e) => console.warn("Backend mood save error:", e));
+      }
 
-      // 4. If journal sync enabled, save encrypted journal entry
-      if (syncToJournal) {
+      // 4. Fallback journal persist only if /feedback did not already sync journal_entry_id
+      if (syncToJournal && !fbData?.journal_entry_id) {
         await fetch("/api/peercove/member/journal", {
           method: "POST",
           headers: { "Content-Type": "application/json" },

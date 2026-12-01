@@ -112,7 +112,7 @@ export default function LoginPage() {
               callbackURL: dashboardPath,
               rememberMe: true,
             }),
-            new Promise((_, reject) => setTimeout(() => reject(new Error("IAM_TIMEOUT")), 80)),
+            new Promise((_, reject) => setTimeout(() => reject(new Error("IAM_TIMEOUT")), 1500)),
           ]);
         }
       } catch {

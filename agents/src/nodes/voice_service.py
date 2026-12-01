@@ -3,6 +3,7 @@ Sarvam AI Voice Service — Low-latency Speech-to-Text and Text-to-Speech Gatewa
 Supports Indian languages, regional accents, and soothing companion synthesis.
 """
 import os
+import re
 import base64
 import logging
 import httpx
@@ -16,24 +17,68 @@ SARVAM_API_KEY = os.getenv("SARVAM_API_KEY", "")
 SARVAM_TTS_URL = "https://api.sarvam.ai/text-to-speech"
 SARVAM_STT_URL = "https://api.sarvam.ai/speech-to-text"
 
+
+SARVAM_SUPPORTED_TTS_LANGS = {
+    "hi-IN", "en-IN", "ta-IN", "te-IN", "bn-IN",
+    "gu-IN", "kn-IN", "ml-IN", "pa-IN", "od-IN", "mr-IN",
+}
+
+
+def detect_tts_language_code(text: str, requested: Optional[str] = None) -> str:
+    """Detects the best Sarvam TTS BCP-47 language code from script/text unless explicitly overridden."""
+    if requested and requested.lower() not in ("auto", "unknown", ""):
+        return requested
+    if re.search(r"[\u0900-\u097F]", text):
+        return "hi-IN"
+    if re.search(r"[\u0B80-\u0BFF]", text):
+        return "ta-IN"
+    if re.search(r"[\u0C00-\u0C7F]", text):
+        return "te-IN"
+    if re.search(r"[\u0980-\u09FF]", text):
+        return "bn-IN"
+    if re.search(r"[\u0A80-\u0AFF]", text):
+        return "gu-IN"
+    if re.search(r"[\u0C80-\u0CFF]", text):
+        return "kn-IN"
+    if re.search(r"[\u0D00-\u0D7F]", text):
+        return "ml-IN"
+    if re.search(r"[\u0A00-\u0A7F]", text):
+        return "pa-IN"
+    if re.search(r"[\u0B00-\u0B7F]", text):
+        return "od-IN"
+    return "en-IN"
+
+
 def get_sarvam_key() -> str:
     candidate = os.getenv("SARVAM_API_KEY", "").strip() or SARVAM_API_KEY.strip()
     return candidate if is_configured_secret(candidate) else ""
 
+
 async def synthesize_speech(
     text: str,
-    target_language_code: str = "hi-IN",
+    target_language_code: str = "auto",
     speaker: str = "priya",
     pitch: float = 0.0,
     pace: float = 0.95
 ) -> Dict[str, Any]:
     """
     Synthesizes natural, calming audio for the member companion using Sarvam TTS (bulbul:v3).
-    Returns base64 encoded wav audio.
+    Automatically selects language code across Indian & English scripts when 'auto' is passed.
+    Falls back cleanly (audio_base64=None) for non-Sarvam global locales so browser TTS handles them.
     """
     api_key = get_sarvam_key()
     if not api_key:
         return {"status": "mock", "message": "SARVAM_API_KEY not configured", "audio_base64": None}
+
+    resolved_lang = detect_tts_language_code(text, target_language_code)
+    if resolved_lang not in SARVAM_SUPPORTED_TTS_LANGS:
+        return {
+            "status": "fallback_browser",
+            "message": f"Language {resolved_lang} delegated to browser TTS",
+            "audio_base64": None,
+        }
+    if resolved_lang == "mr-IN":
+        resolved_lang = "hi-IN"
 
     headers = {
         "api-subscription-key": api_key,
@@ -49,7 +94,7 @@ async def synthesize_speech(
 
     payload = {
         "inputs": [text[:500]],
-        "target_language_code": target_language_code or "hi-IN",
+        "target_language_code": resolved_lang,
         "speaker": chosen_speaker,
         "model": "bulbul:v3",
         "speech_sample_rate": 24000
@@ -87,7 +132,9 @@ async def transcribe_with_gemini(audio_file_bytes: bytes, mime_type: str = "audi
     b64_audio = base64.b64encode(audio_file_bytes).decode("utf-8")
 
     prompt = (
-        "Transcribe the spoken audio verbatim in its original spoken language (Hindi, English, or Hinglish). "
+        "Transcribe the spoken audio verbatim in its exact original spoken language and script "
+        "(supporting all global and Indian languages such as English, Hindi, Hinglish, Marathi, Tamil, "
+        "Telugu, Bengali, Gujarati, Kannada, Malayalam, Punjabi, Urdu, Spanish, French, Arabic, etc.). "
         "Return ONLY the plain transcript text without quotes, formatting, commentary, or speaker tags. "
         "If the audio contains only silence, background static, or is completely unintelligible, return exactly [SILENCE]."
     )
@@ -112,7 +159,7 @@ async def transcribe_with_gemini(audio_file_bytes: bytes, mime_type: str = "audi
         }
     }
 
-    for model in ["gemini-flash-lite-latest", "gemini-2.5-flash-lite", "gemini-flash-latest"]:
+    for model in ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash"]:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={gemini_key}"
         headers = {
             "Content-Type": "application/json",

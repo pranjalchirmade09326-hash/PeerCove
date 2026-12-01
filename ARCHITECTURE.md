@@ -61,15 +61,16 @@
 ---
 
 ### Workflow C: Multi-Agent Orchestration & Deterministic Safety (`agents/`)
-1. **Safety Sentinel (`safety_sentinel_node`, `<2ms`):** Every user message enters `agents/src/orchestrator.py` at `safety_sentinel` first (non-LLM regex/lexical gate). If crisis/self-harm keywords match, LLM inference is skipped immediately, `is_crisis=True` is set, and emergency helplines (`14416` Tele-MANAS, `112`, `988`) + safety escalation are returned.
-2. **Conditional Stepped-Care Routing (7 Subagents + `MemorySaver`):**
-   - `intake_node`: Empathetic conversational intake and concern capture.
-   - `pathway_node`: Recommends Tier 1 (Self-Help), Tier 2 (Peer Support), or Tier 3 (Care Coordination).
+1. **Safety Sentinel (`safety_sentinel_node`, `<2ms`):** Every user message enters `agents/src/orchestrator.py` at `safety_sentinel` first (deterministic multilingual regex/lexical gate supporting any script/language). If crisis/self-harm signals match, LLM inference is skipped immediately, `is_crisis=True` and `safety_case_id` are set, emergency helplines (`14416` Tele-MANAS, `112`, `988`) are returned, and `main.py` asynchronously dispatches non-blocking Safety MCP escalation (`trigger_crisis_escalation`, `create_safety_incident_case`) outside the `<2ms` hot path.
+2. **Conditional Stepped-Care Routing (7 Nodes + `MemorySaver` + Typed MCP Gateway):**
+   - `safety_sentinel`: `<2ms` deterministic crisis/self-harm short-circuit.
+   - `intake_node`: Empathetic all-language intake, persists responses via `record_intake_response` MCP.
+   - `pathway_node`: Non-clinical stepped-care recommendation (`Tier 1`: Self-Help or `Tier 2`: Verified Peer Listener / Peer Listening Room — never clinical doctors/therapists), backed by `calculate_triage_score` and `update_care_tier` MCP.
    - `companion_node`: Guides 4-7-8 somatic grounding, cognitive reframing, and journaling.
-   - `peer_matcher_node`: Dispatches peer listener matching intent.
-   - `coordination_node`: Guides video/voice/text session scheduling.
-   - `followup_node`: Supports longitudinal mood and goal check-ins.
-   - State is checkpointed per `session_id` (`thread_id`) via `MemorySaver`.
+   - `peer_matcher_node`: Queries available Peer Listeners (`query_available_listeners` MCP) and dispatches matching (`request_listener_match` MCP) with suspended saga state (`AWAITING_HUMAN_ACCEPTANCE` -> `/api/v1/sagas/{session_id}/resume`).
+   - `coordination_node`: Guides Tier 2 Video/Voice/Text Peer Listening Room scheduling (non-clinical, Peer Listeners only) using `query_provider_availability` MCP and the **Schedule Session** modal.
+   - `followup_node`: Supports longitudinal mood and goal check-ins with authenticated Engine 3 history continuity.
+   - State is checkpointed per `session_id` (`thread_id`) via `MemorySaver`, and `MindSpaceMCPClient` exposes Engine 3's 4 MCP suites (`GET /api/v1/mcp/tools`, `POST /mcp/call`).
 
 ---
 
@@ -117,4 +118,3 @@
 | `backend/peercove-fastapi/` | `8080` | Core FastAPI REST API + MCP Gateway (`/docs`) | `cd backend/peercove-fastapi && .venv\Scripts\python.exe -m uvicorn app.main:app --port 8080 --reload` |
 | `agents/` | `8018` | LangGraph 7-node orchestrator + Voice WS (`/docs`) | `cd agents && docker compose up -d` |
 | `backend/peercove-iam-py/` | `5001` | BetterAuth / Ed25519 JWT & JWKS provider | `cd backend/peercove-iam-py && docker compose up -d` |
-| `backend/fhir-*` | `8000–8005` | Auxiliary/legacy FHIR R4 interoperability services | Optional Docker Compose |

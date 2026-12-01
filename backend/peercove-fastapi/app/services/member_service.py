@@ -2,6 +2,7 @@ from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.core.database import get_db
+from app.core.realtime import member_event_bus
 from app.models.member import AppPrincipal, MemberProfile, MemberPreference, RoleAssignment, ConsentRecord
 from app.schemas.member import MemberProfileUpdate, MemberPreferencesUpdate
 from app.services.base import BaseService
@@ -174,6 +175,7 @@ class MemberService(BaseService):
         ]
 
     async def create_consent(self, user_id: str, payload: dict) -> dict:
+        await self.ensure_principal(user_id)
         consent_id = str(uuid.uuid4())
         record = ConsentRecord(
             id=consent_id,
@@ -189,12 +191,14 @@ class MemberService(BaseService):
         )
         self.db.add(record)
         await self.db.commit()
-        return {
+        result = {
             "id": consent_id,
             "purposeCode": record.purpose_code,
             "consentState": record.consent_state,
             "capturedAt": record.captured_at.isoformat()
         }
+        member_event_bus.publish(user_id, "consent_recorded", result)
+        return result
 
     async def list_notifications(self, user_id: str) -> list[dict]:
         return [

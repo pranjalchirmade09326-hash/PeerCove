@@ -1,10 +1,11 @@
 """
 PeerCove LLM Client Gateway.
-Provides resilient chat completion across LangChain Google GenAI, direct Gemini REST API,
-and safe grounded non-clinical conversational fallback.
+Provides resilient chat completion across Google Gemini, OpenAI/Groq-compatible REST APIs,
+and a context-aware bilingual (English / Hinglish / Hindi) conversational fallback.
 Supports both legacy AIza and modern AQ-format Google AI Studio keys.
 """
 import os
+import re
 import httpx
 from pathlib import Path
 from typing import List, Dict, Any
@@ -13,6 +14,7 @@ from src.observability.metrics import TOKEN_USAGE_COUNTER
 
 # Ensure .env is dynamically loaded from agents root
 AGENTS_ROOT = Path(__file__).resolve().parent.parent.parent
+
 
 def is_configured_secret(value: str) -> bool:
     """Returns True only when an API key is non-empty and not a template placeholder."""
@@ -29,13 +31,65 @@ def is_configured_secret(value: str) -> bool:
 
 
 def get_api_key() -> str:
-    """Dynamically reads the most up-to-date API key from environment / .env."""
-    load_dotenv(AGENTS_ROOT / ".env", override=True)
+    """Reads the Gemini API key from environment or .env without clobbering valid env vars."""
+    for env_name in ("GOOGLE_API_KEY", "API_KEY", "GEMINI_API_KEY"):
+        candidate = (os.getenv(env_name) or "").strip()
+        if is_configured_secret(candidate):
+            return candidate
+    load_dotenv(AGENTS_ROOT / ".env", override=False)
     for env_name in ("GOOGLE_API_KEY", "API_KEY", "GEMINI_API_KEY"):
         candidate = (os.getenv(env_name) or "").strip()
         if is_configured_secret(candidate):
             return candidate
     return ""
+
+
+def _get_openai_compatible_config() -> tuple[str, str, str]:
+    """Returns (base_url, api_key, model) if OPENAI_API_KEY or GROQ_API_KEY is configured."""
+    load_dotenv(AGENTS_ROOT / ".env", override=False)
+    openai_key = (os.getenv("OPENAI_API_KEY") or "").strip()
+    if is_configured_secret(openai_key):
+        return (
+            os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
+            openai_key,
+            os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+        )
+    groq_key = (os.getenv("GROQ_API_KEY") or "").strip()
+    if is_configured_secret(groq_key):
+        return (
+            "https://api.groq.com/openai/v1",
+            groq_key,
+            os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+        )
+    return ("", "", "")
+
+
+def _pick_non_repeating(candidates: List[str], prior_assistant_msgs: set[str]) -> str:
+    for c in candidates:
+        if c.strip() not in prior_assistant_msgs:
+            return c
+    return candidates[-1]
+
+
+def _detect_language(text: str) -> str:
+    """Detects 'hindi' (Devanagari), 'hinglish' (Romanized Hindi), or 'english'."""
+    if re.search(r"[\u0900-\u097F]", text):
+        return "hindi"
+    tokens = set(re.findall(r"[a-z]+", text.lower()))
+    hinglish_vocab = {
+        "kya", "karu", "karo", "kar", "karna", "karni", "karne", "sakte", "sakta", "sakti",
+        "dimaag", "baatein", "baat", "baaat", "ho", "raha", "rahi", "rahe", "hai", "hain",
+        "hoon", "hu", "mujhe", "muze", "mujhko", "mera", "meri", "mere", "aap", "tum",
+        "main", "mai", "mein", "neend", "thak", "lag", "kaise", "batao", "bataiye",
+        "bechaini", "ghabrahat", "ruk", "nahi", "nhi", "ek", "hindi", "kal", "aaj",
+        "yaar", "bhai", "dost", "kisise", "kisi", "se", "samajh", "mann", "dil",
+        "thoda", "bahut", "bohot", "kyu", "kyun", "kuch", "koi", "par", "aur",
+        "padhai", "dar", "darr", "akela", "akeli", "pareshan", "udaas", "udas",
+    }
+    if tokens & hinglish_vocab:
+        return "hinglish"
+    return "english"
+
 
 def invoke_gemini_chat(
     system_prompt: str,
@@ -44,58 +98,44 @@ def invoke_gemini_chat(
     agent_name: str = "llm_gateway",
 ) -> str:
     """
-    Executes a chat completion turn using Google Gemini.
-    Gracefully falls back across LangChain, direct HTTP (supporting AQ and AIza keys),
-    and contextual fallback.
+    Executes a chat completion turn using Google Gemini, OpenAI/Groq compatible endpoints,
+    or the bilingual context-aware fallback engine.
     """
     api_key = get_api_key()
 
-    # 1. Direct Google Gemini REST API (Supports AQ. and AIza keys via header & query param)
+    # 1. Direct Google Gemini REST API
     if api_key:
-        for model in ["gemini-flash-lite-latest", "gemini-2.5-flash-lite", "gemini-flash-latest"]:
+        for model in ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash"]:
             try:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
                 headers = {
                     "Content-Type": "application/json",
-                    "x-goog-api-key": api_key
+                    "x-goog-api-key": api_key,
                 }
 
                 contents = []
                 for m in messages:
                     role = "user" if m.get("role") == "user" else "model"
-                    txt = m.get("content", "").strip()
+                    txt = str(m.get("content", "")).strip()
                     if txt:
-                        contents.append({
-                            "role": role,
-                            "parts": [{"text": txt}]
-                        })
+                        contents.append({"role": role, "parts": [{"text": txt}]})
 
-                # If no user message was added, add a fallback user turn
                 if not contents or contents[-1].get("role") != "user":
-                    contents.append({
-                        "role": "user",
-                        "parts": [{"text": "Hello, I am reaching out for supportive reflection."}]
-                    })
+                    contents.append(
+                        {
+                            "role": "user",
+                            "parts": [{"text": "Hello, I am reaching out for supportive reflection."}],
+                        }
+                    )
 
                 payload = {
-                    "systemInstruction": {
-                        "parts": [{"text": system_prompt}]
-                    },
+                    "systemInstruction": {"parts": [{"text": system_prompt}]},
                     "contents": contents,
-                    "generationConfig": {
-                        "temperature": temperature,
-                        "maxOutputTokens": 600
-                    }
+                    "generationConfig": {"temperature": temperature, "maxOutputTokens": 600},
                 }
 
                 with httpx.Client(timeout=20.0) as client:
                     res = client.post(url, headers=headers, json=payload)
-                    
-                    try:
-                        with open(AGENTS_ROOT / "gemini_debug.log", "a", encoding="utf-8") as f:
-                            f.write(f"[{model}] Status: {res.status_code} | Response: {res.text[:300]}\n")
-                    except Exception:
-                        pass
 
                     if res.status_code == 200:
                         data = res.json()
@@ -115,153 +155,286 @@ def invoke_gemini_chat(
                             parts = candidates[0].get("content", {}).get("parts", [])
                             if parts:
                                 return parts[0].get("text", "").strip()
-                    else:
-                        print(f"[llm_client] Gemini API {model} returned status {res.status_code}: {res.text[:200]}")
             except Exception as e:
-                try:
-                    with open(AGENTS_ROOT / "gemini_debug.log", "a", encoding="utf-8") as f:
-                        f.write(f"[{model}] Exception: {str(e)}\n")
-                except Exception:
-                    pass
                 print(f"[llm_client] Direct REST invocation error with {model}: {e}")
 
-    # 3. Contextual Resilient Fallback (Bilingual Hinglish/English with concrete coping tools)
+    # 2. Optional OpenAI / Groq Compatible Fallback
+    oai_base, oai_key, oai_model = _get_openai_compatible_config()
+    if oai_key:
+        try:
+            oai_messages = [{"role": "system", "content": system_prompt}]
+            for m in messages:
+                role = "user" if m.get("role") == "user" else "assistant"
+                txt = str(m.get("content", "")).strip()
+                if txt:
+                    oai_messages.append({"role": role, "content": txt})
+            with httpx.Client(timeout=20.0) as client:
+                res = client.post(
+                    f"{oai_base}/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {oai_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": oai_model,
+                        "messages": oai_messages,
+                        "temperature": temperature,
+                        "max_tokens": 600,
+                    },
+                )
+                if res.status_code == 200:
+                    data = res.json()
+                    usage = data.get("usage", {})
+                    if usage.get("prompt_tokens"):
+                        TOKEN_USAGE_COUNTER.labels(
+                            agent_name=agent_name, token_type="prompt"
+                        ).inc(int(usage["prompt_tokens"]))
+                    if usage.get("completion_tokens"):
+                        TOKEN_USAGE_COUNTER.labels(
+                            agent_name=agent_name, token_type="completion"
+                        ).inc(int(usage["completion_tokens"]))
+                    choices = data.get("choices", [])
+                    if choices:
+                        content = choices[0].get("message", {}).get("content", "").strip()
+                        if content:
+                            return content
+        except Exception as e:
+            print(f"[llm_client] OpenAI-compatible invocation error: {e}")
+
+    # 3. Context-Aware Bilingual Resilient Fallback (Hindi / Hinglish / English)
     last_user_msg = ""
     for m in reversed(messages):
         if m.get("role") == "user":
-            last_user_msg = m.get("content", "").lower()
+            last_user_msg = str(m.get("content", "")).strip()
             break
 
-    is_hinglish = any(w in last_user_msg for w in [
-        "kya", "karu", "dimaag", "baatein", "ho", "raha", "rahi", "hai", "mujhe", "neend", 
-        "thak", "lag", "kaise", "batao", "bechaini", "ghabrahat", "ruk", "nahi", "tum", "ek"
-    ])
+    lower_msg = last_user_msg.lower()
+    prior_assistant_msgs = {
+        str(m.get("content", "")).strip()
+        for m in messages
+        if m.get("role") == "assistant"
+    }
+    lang = _detect_language(last_user_msg)
+    is_hinglish = lang in ("hinglish", "hindi")
 
-    # A. Overthinking / Past memories / Racing mind
-    if any(k in last_user_msg for k in ["overthinking", "purani", "baatein", "thoughts", "racing", "mind", "soch"]):
-        if is_hinglish:
+    # A. Language capability / "can you speak in Hindi/English?"
+    if any(k in lower_msg for k in ["hindi", "hinglish", "english", "language", "bhasha", "हिंदी"]) and any(
+        k in lower_msg for k in ["baat", "baaat", "speak", "talk", "bol", "kar sakte", "samajh", "सकते", "कर"]
+    ):
+        if lang == "hindi":
             return (
-                "Main samajh sakta hoon ki jab purani baatein dimaag me bar-bar ghoomti hain, to kitni thakan aur bechaini mehsoos hoti hai.\n\n"
-                "Is overthinking ke loop ko break karne ke liye abhi ye 3 chote steps try karein:\n\n"
-                "1. **Thought Ko Name Karein**: Khud ko remind karayein — *'Ye sirf ek thought hai jo aayi hai, ye mera present moment nahi hai.'*\n"
-                "2. **5-4-3-2-1 Grounding**: Apne aas-paas dekhein — 3 aisi cheezein jinhe aap abhi dekh sakte hain, aur 2 aawazein jo sunayi de rahi hain.\n"
-                "3. **Long Exhale**: Ek gehri saans andar lein aur double time me dhere-dhere bahar chodein.\n\n"
-                "Kya aap chahte hain ki hum ek 2-minute 4-7-8 breathing exercise karein, ya aap is thought ko thoda aur express karna chahte hain?"
+                "हाँ बिल्कुल! हम हिंदी में आराम से बात कर सकते हैं। "
+                "मैं यहाँ आपकी बात पूरे ध्यान से सुनने के लिए हूँ — बताइए, आज आपके मन में क्या चल रहा है?"
             )
         return (
-            "I completely hear how exhausting it is when the mind loops over past events and overthinking takes over.\n\n"
-            "To help interrupt this cycle right now, let's try a gentle reset:\n\n"
-            "1. **Name the thought**: Remind yourself, *'This is a memory visiting my awareness, not an event happening right now.'*\n"
-            "2. **Ground into your senses**: Notice your feet firmly planted on the floor and release the tension in your jaw and shoulders.\n"
-            "3. **Take one long, slow exhale**: Breathing out longer than you breathe in signals to your nervous system that you are safe right now.\n\n"
-            "Would you like to try a calming 4-7-8 breath together, or share what thought is feeling heaviest?"
+            "Haan bilkul! Hum Hindi ya Hinglish mein aaram se baat kar sakte hain. "
+            "Aap jis tarah comfortable feel karein waise share karein — aaj aapke mann mein kya chal raha hai?"
         )
 
-    # B. Somatic Breathwork / Anxiety / Panic
-    elif any(k in last_user_msg for k in ["breath", "4-7-8", "calm", "anxious", "panic", "ghabrahat", "bechaini", "darr"]):
-        if is_hinglish:
-            return (
-                "Main aapke sath hoon. Aaiye milkar ek calming 4-7-8 breathwork karte hain taaki aapki body aur mind relax ho sakein:\n\n"
-                "1. **Inhale (Saans andar)**: Naak se aaram se **4 seconds** tak saans lein.\n"
-                "2. **Hold (Rokein)**: Shanti se **7 seconds** tak saans rokein.\n"
-                "3. **Exhale (Bahar chodein)**: Munh se dhere-dhere **8 seconds** tak saans bahar chodein.\n\n"
-                "Apne shoulders aur jaw ko bilkul dheela chod dein. Main yahan aapke sath hoon."
-            )
-        return (
-            "I hear you. Let's ground ourselves with a calming 4-7-8 somatic breath together:\n\n"
-            "1. **Inhale gently** through your nose for **4 seconds**.\n"
-            "2. **Hold your breath** with stillness for **7 seconds**.\n"
-            "3. **Exhale slowly** through your mouth for **8 seconds**.\n\n"
-            "Notice your shoulders releasing tension. I am right here with you."
-        )
-
-    # C. User Wants to Share / Talk ("mujhe baat share karni hai", "batana hai")
-    elif any(k in last_user_msg for k in ["share", "batana", "bolna", "baat", "vent"]):
-        if is_hinglish:
-            return (
-                "Haan bilkul! Main poora dhyan se sun raha hoon. Aaj aisa kya hua jiski wajah se aapka mann itna bhaari ya sad hai?\n\n"
-                "Aap shuru se bataiye, jo bhi dil me hai — main yahan bina kisi judgement ke sirf aapko sunne ke liye baitha hoon."
-            )
-        return (
-            "I am completely listening with open ears and care. What happened today that is weighing on your heart?\n\n"
-            "Take all the space you need — tell me everything from the beginning. I am right here with you."
-        )
-
-    # D. Sadness / Low Energy / Feeling Down ("sad lag raha", "udas", "bura lag raha")
-    elif any(k in last_user_msg for k in ["sad", "udas", "rona", "bura", "low", "down", "heavy"]):
-        if is_hinglish:
-            return (
-                "Udas hona bohot bhaari aur exhausting lag sakta hai, aur main samajh sakta hoon ki aaj ka din aapke liye bilkul aasan nahi raha.\n\n"
-                "Kya koi specific baat hui jisne aapko hurt kiya, ya bina kisi wajah ke achanak low feel hone laga? Aap aaram se share karein."
-            )
-        return (
-            "Feeling deep sadness or low energy can be incredibly heavy to carry alone.\n\n"
-            "Did something specific happen to trigger this, or did this wave of sadness arrive out of nowhere? Feel free to share whatever feels safe."
-        )
-
-    # E. Meta Questions ("tum ek hi jaise kyu answer de rhe ho", "why same answer")
-    elif any(k in last_user_msg for k in ["same", "ek hi", "repeat", "robot", "phir se"]):
-        if is_hinglish:
-            return (
-                "Aapki baat bilkul sahi hai, aur main samajhta hoon ki ek hi jaise jawab milne se kitni frustration hoti hai.\n\n"
-                "Main yahan aapko kisi robotic pattern me nahi baandhna chahta. Aap bataiye, is waqt aapke dimaag me sabse bada issue ya feeling kya chal rahi hai? Main bilkul fresh dhyan se sunne ke liye tayyar hoon."
-            )
-        return (
-            "You are completely right to call that out, and I apologize for sounding repetitive.\n\n"
-            "I want to truly hear what is on your mind rather than repeating scripted patterns. Tell me directly: what is feeling most urgent or frustrating for you right now? I am listening."
-        )
-
-    # D. Sleep / Insomnia / Night Restlessness
-    elif any(k in last_user_msg for k in ["sleep", "neend", "bed", "night", "raat", "insomnia"]):
-        if is_hinglish:
-            return (
-                "Raat ko jab dimaag shant nahi hota to bohot frustrating lag sakta hai. Aaiye thoda pressure release karte hain:\n\n"
-                "• **Neend lene ki koshish ka pressure chod dein**: Sirf body ko aaram (rest) dene par dhyan dein.\n"
-                "• **Bed par slow breaths**: 4 seconds inhale aur 6 seconds exhale karein.\n"
-                "• **Mental download**: Agar koi kal ka kaam dimaag me ghoom raha hai, to use paper par likh kar rakh dein.\n\n"
-                "Kya aap chahte hain ki hum koi peaceful visualization karein?"
-            )
-        return (
-            "It can be so frustrating when your body wants to rest but your mind refuses to slow down.\n\n"
-            "Let's take the pressure off 'trying to sleep' and simply focus on resting:\n"
-            "• Unclench your jaw and let your tongue rest away from the roof of your mouth.\n"
-            "• Lengthen your exhalations — inhale for 4 counts, exhale for 6.\n"
-            "• If tomorrow's tasks are buzzing, imagine placing them into a box to open tomorrow morning.\n\n"
-            "Would you like me to guide you through a gentle bedtime body scan?"
-        )
-
-    # E. Mood Tracking
-    elif any(k in last_user_msg for k in ["mood", "checkin", "rate"]):
-        return (
-            "Checking in with your emotional pulse is a wonderful step of self-awareness. "
-            "How would you rate your energy and emotional state on a scale of 1 to 10 right now?"
-        )
-
-    # F. Journaling
-    elif any(k in last_user_msg for k in ["journal", "reflect", "write", "likhna"]):
-        return (
-            "Writing down what we carry is a powerful way to quiet racing thoughts. "
-            "Would you like to write a quick reflection in your private, encrypted PeerCove journal?"
-        )
-
-    # G. Dynamic, Non-Repetitive Response Generator
-    user_words_preview = last_user_msg[:60].strip()
-    if is_hinglish:
-        import random
-        hinglish_responses = [
-            f"Aapne kaha: \"{user_words_preview}\". Main bilkul dhyan se sun raha hoon. Is baare me thoda aur detail me bataiye, main aapke sath hoon.",
-            f"Main aapki feeling ko samajh sakta hoon. Jab dil me aisi baatein ho, to unhe bahar nikalna zaroori hota hai. Aap bataiye, kya chal raha hai?",
-            f"Aap jo bhi mehsoos kar rahe hain, wo bilkul valid hai. Main yahan bina judge kiye sunne ke liye baitha hoon — aap freely share karein."
+    # B. Exam / Study / Interview / Career / Work Stress
+    if any(
+        k in lower_msg
+        for k in [
+            "exam", "test", "paper", "padhai", "study", "syllabus", "marks", "result",
+            "interview", "job", "career", "work", "office", "deadline", "college",
         ]
-        return random.choice(hinglish_responses)
+    ):
+        if is_hinglish:
+            return _pick_non_repeating(
+                [
+                    (
+                        "Kal exam hai to thoda nervous ya pressured feel hona bilkul natural hai. "
+                        "Abhi dimaag ko overload karne ke bajay ek chota reset lete hain:\n\n"
+                        "1. **60-Second Calm Breath**: 4 second naak se saans lein, 4 second rokein, aur 6 second dheere-dheere bahar chhodein — isse exam ki ghabrahat kam hoti hai.\n"
+                        "2. **Sirf 1 Key Topic**: Poora syllabus ek sath sochne ke bajay bas 1–2 sabse important topics revise karein.\n"
+                        "3. **Neend aur Paani**: Thoda paani piyein aur mind ko rest zaroor dein taaki kal recall sharp rahe.\n\n"
+                        "Kaunsa subject hai kal aur kis cheez ki sabse zyada tension ho rahi hai?"
+                    ),
+                    (
+                        "Main samajh sakta hoon ki exam ya kaam ka pressure kitna heavy lag sakta hai. "
+                        "Aapne jitni taiyari ki hai uspe bharosa rakhein — ek topic pe focus karein aur beech mein 2 minute ki gehri saans lein. "
+                        "Kya aap kisi topic ya tension ke baare mein share karna chahenge?"
+                    ),
+                ],
+                prior_assistant_msgs,
+            )
+        return _pick_non_repeating(
+            [
+                (
+                    "Having an upcoming exam or deadline can bring a lot of pressure, and feeling nervous is completely natural.\n\n"
+                    "Let's take the edge off so your mind can focus clearly:\n"
+                    "1. **Reset your breathing**: Inhale for 4s, exhale slowly for 6s to settle pre-exam jitters.\n"
+                    "2. **Shrink the scope**: Pick just 1–2 core topics instead of trying to hold the entire syllabus in your head at once.\n"
+                    "3. **Protect rest**: Even short sleep helps memory recall far better than late-night panic.\n\n"
+                    "Which subject or part of tomorrow's exam is weighing on you most?"
+                ),
+            ],
+            prior_assistant_msgs,
+        )
 
-    import random
-    english_responses = [
-        f"I hear you when you say: \"{user_words_preview}\". Let's pause and unpack that together. What feels most present for you right now?",
-        f"Thank you for being open with me about this. When emotions or situations feel like this, taking a steady breath is a great first step. How can I best support you in this moment?",
-        f"I am fully here with you. There's no script or pressure here — tell me whatever is at the front of your mind right now."
-    ]
-    return random.choice(english_responses)
+    # C. Loneliness / Wanting to talk to someone ("kisise baat karni hai", "lonely")
+    if any(
+        k in lower_msg
+        for k in [
+            "kisise baat", "kisi se baat", "akela", "akeli", "lonely", "alone",
+            "talk to someone", "listen to me", "koi nahi", "peer", "listener",
+        ]
+    ):
+        if is_hinglish:
+            return _pick_non_repeating(
+                [
+                    (
+                        "Main samajh sakta hoon — kabhi-kabhi bas kisi se dil ki baat share karne ki zaroorat mehsoos hoti hai. "
+                        "Aap abhi mujhse bina kisi hesitation ke sab kuch share kar sakte hain, aur agar aap kisi **real Peer Listener** se 1-on-1 baat karna chahein to upar **Schedule Session** button se turant call/chat connect kar sakte hain.\n\n"
+                        "Bataiye, aaj aap kaisi baat par halka feel karna chahte hain?"
+                    ),
+                ],
+                prior_assistant_msgs,
+            )
+        return (
+            "Sometimes you just need someone who will truly listen without judgment. "
+            "You can share whatever is on your mind right here with me, or click **Schedule Session** above to connect 1-on-1 with a verified Peer Listener. "
+            "What feels heaviest for you right now?"
+        )
+
+    # D. Overthinking / Past memories / Racing mind
+    if any(k in lower_msg for k in ["overthinking", "purani", "baatein", "thoughts", "racing", "mind", "soch"]):
+        if is_hinglish:
+            return (
+                "Main samajh sakta hoon ki jab ek hi baat dimaag mein baar-baar ghoomti hai, to kitni thakan aur bechaini hoti hai.\n\n"
+                "Abhi ye 3 chote steps try karein:\n"
+                "1. **Thought ko label karein**: Khud se kahein — *'Ye sirf ek thought hai, abhi ki reality nahi.'*\n"
+                "2. **5-4-3-2-1 Grounding**: Apne aas-paas ki 3 cheezein dekhein aur 2 aawazein sunein.\n"
+                "3. **Long Exhale**: Saans andar lene se double time mein dheere bahar chhodein.\n\n"
+                "Kis baat ko lekar sabse zyada overthinking ho rahi hai?"
+            )
+        return (
+            "I hear how exhausting it is when your mind keeps looping over the same thoughts.\n\n"
+            "Try a gentle reset right now:\n"
+            "1. **Name the thought**: Remind yourself, *'This is a thought visiting my mind, not an emergency happening now.'*\n"
+            "2. **Ground into your senses**: Feel your feet on the floor and relax your shoulders.\n"
+            "3. **Long exhale**: Breathe out slower than you breathe in.\n\n"
+            "What thought is looping the most for you?"
+        )
+
+    # E. Somatic Breathwork / Anxiety / Panic
+    if any(k in lower_msg for k in ["breath", "4-7-8", "calm", "anxious", "panic", "ghabrahat", "bechaini", "darr", "dar", "nervous", "tension", "stress"]):
+        if is_hinglish:
+            return (
+                "Main aapke sath hoon. Aaiye milkar ek calming **4-7-8 breathing exercise** karte hain:\n\n"
+                "1. **Inhale**: Naak se aaram se **4 seconds** tak saans andar lein.\n"
+                "2. **Hold**: Shanti se **7 seconds** tak saans rokein.\n"
+                "3. **Exhale**: Munh se dheere-dheere **8 seconds** tak saans bahar chhodein.\n\n"
+                "Apne shoulders ko bilkul dheela chhod dein. Ab thoda behtar lag raha hai?"
+            )
+        return (
+            "I am right here with you. Let's do one calm **4-7-8 breath** together:\n\n"
+            "1. **Inhale gently** through your nose for **4 seconds**.\n"
+            "2. **Hold softly** for **7 seconds**.\n"
+            "3. **Exhale slowly** through your mouth for **8 seconds**.\n\n"
+            "Let your shoulders drop. How are you feeling after that breath?"
+        )
+
+    # F. Relationship / Family / Friends
+    if any(k in lower_msg for k in ["family", "parents", "ghar", "breakup", "relationship", "fight", "jhagda", "friend", "dost"]):
+        if is_hinglish:
+            return (
+                "Jab apno ya relationships ke beech tension ya hurt hota hai, to mann bohot bhaari lagta hai. "
+                "Aap bina kisi filter ke bata sakte hain ki kya baat hui — main dhyan se sun raha hoon."
+            )
+        return (
+            "Relationship and family strain can weigh heavily on your heart. "
+            "Take your time and share what happened — I am listening without judgment."
+        )
+
+    # G. User Wants to Share / Talk
+    if any(k in lower_msg for k in ["share", "batana", "bolna", "vent", "baat"]):
+        if is_hinglish:
+            return (
+                "Haan bilkul! Main poora dhyan se sun raha hoon. Aaj aisa kya hua jiski wajah se aapka mann bhaari lag raha hai?\n\n"
+                "Aap shuru se bataiye — main bina kisi judgment ke sirf aapki baat sunne ke liye hoon."
+            )
+        return (
+            "I am listening with full care. Tell me what happened today — take all the space you need."
+        )
+
+    # H. Sadness / Low Energy
+    if any(k in lower_msg for k in ["sad", "udas", "udaas", "rona", "bura", "low", "down", "heavy", "pareshan"]):
+        if is_hinglish:
+            return (
+                "Udaas ya pareshan feel karna bohot exhausting ho sakta hai. "
+                "Kya koi specific incident hua hai, ya bina kisi ek wajah ke mann bhaari lag raha hai? Aap aaram se bata sakte hain."
+            )
+        return (
+            "Carrying sadness or heaviness can feel exhausting. "
+            "Did something specific happen today, or did this low feeling build up over time?"
+        )
+
+    # I. Sleep / Night Restlessness
+    if any(k in lower_msg for k in ["sleep", "neend", "bed", "night", "raat", "insomnia"]):
+        if is_hinglish:
+            return (
+                "Raat ko jab neend nahi aati aur dimaag chalta rehta hai to bohot thakan hoti hai:\n"
+                "• **Pressure chhodein**: Sone ki zabardasti koshish na karein, bas body ko aaram dein.\n"
+                "• **4-6 Breathing**: 4 second inhale aur 6 second slow exhale karein.\n"
+                "• **Mind dump**: Kal ke kaam side mein note karke dimaag halka karein.\n\n"
+                "Kya aap chahte hain hum ek short relaxation guide karein?"
+            )
+        return (
+            "When your body is tired but your mind won't switch off, try taking the pressure off forcing sleep: "
+            "unclench your jaw, breathe in for 4 counts and out for 6, and let tomorrow's tasks wait until morning. "
+            "Would you like a short bedtime wind-down?"
+        )
+
+    # J. Greetings
+    if len(lower_msg.split()) <= 4 and any(k in lower_msg for k in ["hi", "hello", "hey", "namaste", "hii", "helo"]):
+        if is_hinglish:
+            return _pick_non_repeating(
+                [
+                    "Namaste! Main aapka PeerCove Companion hoon. Aap kaise hain aaj? Jo bhi baat share karni ho, aaram se bataiye.",
+                    "Hello! Main yahan aapki baat sunne ke liye hoon. Aaj aap kaisa mehsoos kar rahe hain?",
+                ],
+                prior_assistant_msgs,
+            )
+        return _pick_non_repeating(
+            [
+                "Hello! I'm glad you reached out. How are you feeling today, and what's on your mind?",
+                "Hi there! I'm here to listen whenever you're ready. What would you like to talk through today?",
+            ],
+            prior_assistant_msgs,
+        )
+
+    # K. Meta-feedback ("ek hi answer de rahe ho", "thik se answer nahi")
+    if any(k in lower_msg for k in ["same", "ek hi", "repeat", "robot", "phir se", "thik se"]):
+        if is_hinglish:
+            return (
+                "Aapki baat bilkul sahi hai — main sorry hoon agar pehle jawab helpful nahi lage. "
+                "Aap mujhe seedhe bataiye ki abhi aapko kis cheez par madad chahiye (jaise exam stress, neend, grounding exercise, ya Peer Listener se connect hona)?"
+            )
+        return (
+            "You're right to point that out, and I apologize. Tell me directly what would help most right now — "
+            "stress relief, exam/work calm, journaling, or connecting with a Peer Listener?"
+        )
+
+    # L. Non-repeating conversational continuation
+    if is_hinglish:
+        return _pick_non_repeating(
+            [
+                "Main aapki baat dhyan se sun raha hoon. Is situation mein abhi sabse zyada aapko kya pareshan kar raha hai?",
+                "Samajh sakta hoon — jab itni cheezein ek sath dimaag mein chalti hain to thoda halka feel karne ke liye baat karna zaroori hota hai. Aage bataiye, kya hua?",
+                "Main yahan bina kisi judgment ke aapke sath hoon. Aap detail mein share kar sakte hain, ya agar chahein to hum 4-7-8 grounding ya Peer Listener session try kar sakte hain.",
+            ],
+            prior_assistant_msgs,
+        )
+
+    return _pick_non_repeating(
+        [
+            "I hear you. What part of what you're going through feels heaviest right now?",
+            "Thank you for opening up. Would you like to talk through what happened, try a 4-7-8 grounding exercise, or connect with a Peer Listener?",
+            "I'm right here listening without judgment — feel free to share as much detail as you'd like.",
+        ],
+        prior_assistant_msgs,
+    )
 
 
 def call_llm_with_fallback(

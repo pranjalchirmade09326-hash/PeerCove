@@ -4,8 +4,11 @@ from sqlalchemy import select, desc, func, update, or_
 from sqlalchemy.orm import aliased
 from app.core.database import get_db
 from app.core.security import encrypt_content, decrypt_content
+from app.core.realtime import member_event_bus, peer_queue_event_bus
 from app.core.websocket_manager import manager
-from app.models.peer import ListenerMatchRequest, ListenerMatch, PeerConversation, PeerMessage, ListenerProfile
+from app.models.peer import ListenerMatchRequest, ListenerMatch, PeerConversation, PeerMessage, ListenerProfile, PeerSoapRecord
+from app.models.wellbeing import MoodEntry, JournalEntry
+from app.models.intake import IntakeSession, IntakeResponse
 from app.models.operations import ListenerFeedback
 from app.models.member import AppPrincipal, MemberProfile, RoleAssignment
 from app.schemas.peer import (
@@ -15,6 +18,7 @@ from app.schemas.peer import (
     SoapNoteCreate,
     ListenerProfileUpdate,
     FeedbackCreate,
+    PeerCopilotRequest,
 )
 from app.services.base import BaseService
 from app.services.operations_service import OperationsService
@@ -88,6 +92,37 @@ class PeerService(BaseService):
             self.db.add(AppPrincipal(user_id=user_id, account_state="active"))
             await self.db.flush()
 
+        intake_snapshot = None
+        if payload.consent_share_intake:
+            try:
+                intake_res = await self.db.execute(
+                    select(IntakeSession)
+                    .where(IntakeSession.member_id == user_id)
+                    .order_by(desc(IntakeSession.created_at))
+                    .limit(1)
+                )
+                latest_intake = intake_res.scalar_one_or_none()
+                if latest_intake:
+                    resp_res = await self.db.execute(
+                        select(IntakeResponse)
+                        .where(IntakeResponse.intake_id == latest_intake.id)
+                        .order_by(IntakeResponse.sequence_no.asc())
+                        .limit(6)
+                    )
+                    items = []
+                    for r in resp_res.scalars().all():
+                        txt = decrypt_content(r.content_ciphertext, r.key_version) if r.content_ciphertext and r.key_version else ""
+                        if txt:
+                            items.append({"topic": r.topic_code or "check_in", "excerpt": txt[:240]})
+                    intake_snapshot = {
+                        "intake_id": str(latest_intake.id),
+                        "channel": latest_intake.channel,
+                        "shared_with_consent": True,
+                        "highlights": items,
+                    }
+            except Exception:
+                intake_snapshot = {"shared_with_consent": True, "highlights": []}
+
         req = ListenerMatchRequest(
             id=uuid.uuid4(),
             member_id=user_id,
@@ -96,12 +131,26 @@ class PeerService(BaseService):
             preferred_channel=payload.preferred_channel or "chat",
             preferred_languages=payload.preferred_languages or ["en"],
             notes=payload.notes,
+            consent_share_intake=bool(payload.consent_share_intake),
+            intake_context_snapshot=intake_snapshot,
             created_at=datetime.now(timezone.utc),
             expires_at=datetime.now(timezone.utc) + timedelta(minutes=30),
         )
         self.db.add(req)
         await self.db.commit()
         await self.db.refresh(req)
+
+        event_payload = {
+            "id": str(req.id),
+            "member_id": req.member_id,
+            "request_state": req.request_state,
+            "support_topic": req.support_topic,
+            "preferred_channel": req.preferred_channel,
+            "consent_share_intake": bool(req.consent_share_intake),
+            "created_at": req.created_at.isoformat(),
+        }
+        peer_queue_event_bus.publish("match_request_created", event_payload)
+        member_event_bus.publish(user_id, "match_request_created", event_payload)
 
         return {
             "id": str(req.id),
@@ -112,6 +161,8 @@ class PeerService(BaseService):
             "preferred_channel": req.preferred_channel,
             "preferred_languages": req.preferred_languages,
             "notes": req.notes,
+            "consent_share_intake": bool(req.consent_share_intake),
+            "intake_context": req.intake_context_snapshot if req.consent_share_intake else None,
             "created_at": req.created_at.isoformat()
         }
 
@@ -177,6 +228,8 @@ class PeerService(BaseService):
             "status": req.request_state,
             "support_topic": getattr(req, "support_topic", None),
             "preferred_channel": getattr(req, "preferred_channel", "chat"),
+            "consent_share_intake": bool(getattr(req, "consent_share_intake", False)),
+            "intake_context": req.intake_context_snapshot if getattr(req, "consent_share_intake", False) else None,
             "conversation_id": conversation_id,
             "match_id": match_id,
             "listener": matched_listener,
@@ -203,6 +256,8 @@ class PeerService(BaseService):
         res = await self.db.execute(stmt)
         if res.rowcount > 0:
             await self.db.commit()
+            peer_queue_event_bus.publish("match_request_cancelled", {"id": str(req_uuid), "member_id": user_id})
+            member_event_bus.publish(user_id, "match_request_cancelled", {"id": str(req_uuid)})
             return {"status": "cancelled", "id": str(req_uuid)}
 
         # Rowcount == 0: inspect row to return precise error / idempotency
@@ -243,12 +298,15 @@ class PeerService(BaseService):
         for req, member_name in rows:
             created_at = req.created_at
             waiting_mins = max(0, int((now - to_utc(created_at)).total_seconds() / 60)) if created_at else 0
+            consent_shared = bool(getattr(req, "consent_share_intake", False))
             results.append({
                 "id": str(req.id),
                 "member_id": req.member_id,
                 "member_name": member_name or "Anonymous Member",
                 "support_topic": getattr(req, "support_topic", None) or "General check-in",
                 "preferred_channel": getattr(req, "preferred_channel", "chat"),
+                "consent_share_intake": consent_shared,
+                "intake_context": getattr(req, "intake_context_snapshot", None) if consent_shared else None,
                 "created_at": created_at.isoformat() if created_at else now.isoformat(),
                 "waiting_minutes": waiting_mins,
                 "urgency": "routine"
@@ -299,6 +357,12 @@ class PeerService(BaseService):
             self.db.add(listener)
             await self.db.flush()
 
+        now = datetime.now(timezone.utc)
+        # Mandatory 60s Volunteer Cooldown Check (US-015)
+        if getattr(listener, "cooldown_until", None) and to_utc(listener.cooldown_until) > now:
+            rem_secs = max(1, int((to_utc(listener.cooldown_until) - now).total_seconds()))
+            raise HTTPException(status_code=409, detail=f"COOLDOWN_ACTIVE:{rem_secs}")
+
         # Check workload capacity limit
         open_convs_res = await self.db.execute(
             select(func.count(PeerConversation.id)).where(
@@ -310,7 +374,6 @@ class PeerService(BaseService):
         if open_count >= (listener.capacity_limit or 1):
             raise HTTPException(status_code=400, detail="CAPACITY_LIMIT_EXCEEDED")
 
-        now = datetime.now(timezone.utc)
         # Atomic conditional update to claim request (must be queued and not expired)
         stmt = (
             update(ListenerMatchRequest)
@@ -393,12 +456,28 @@ class PeerService(BaseService):
             "channel": channel
         })
 
+        consent_shared = bool(getattr(req, "consent_share_intake", False))
+        match_event = {
+            "request_id": str(req.id),
+            "match_id": str(match.id),
+            "conversation_id": str(conv.id),
+            "listener_id": str(listener.id),
+            "listener_user_id": listener.user_id,
+            "member_id": req.member_id,
+            "channel": channel,
+            "consent_share_intake": consent_shared,
+        }
+        peer_queue_event_bus.publish("match_request_claimed", match_event)
+        member_event_bus.publish(req.member_id, "match_accepted", match_event)
+
         return {
             "status": "accepted",
             "match_id": str(match.id),
             "conversation_id": str(conv.id),
             "channel": channel,
-            "member_id": req.member_id
+            "member_id": req.member_id,
+            "consent_share_intake": consent_shared,
+            "intake_context": getattr(req, "intake_context_snapshot", None) if consent_shared else None,
         }
 
     async def decline_match_request(self, user_id: str, request_id: str) -> dict:
@@ -473,10 +552,18 @@ class PeerService(BaseService):
             )
             self.db.add(profile)
         else:
+            now = datetime.now(timezone.utc)
+            if not profile.active_now and getattr(profile, "cooldown_until", None) and to_utc(profile.cooldown_until) > now:
+                rem_secs = max(1, int((to_utc(profile.cooldown_until) - now).total_seconds()))
+                raise HTTPException(status_code=409, detail=f"COOLDOWN_ACTIVE:{rem_secs}")
             profile.active_now = not profile.active_now
 
         await self.db.commit()
         await self.db.refresh(profile)
+        peer_queue_event_bus.publish("listener_availability_changed", {
+            "listener_user_id": user_id,
+            "active_now": profile.active_now,
+        })
         return {
             "status": "success",
             "active_now": profile.active_now,
@@ -732,18 +819,31 @@ class PeerService(BaseService):
         if not conv:
             return {"status": "success", "conversation_id": str(c_uuid), "conversation_state": "closed", "state": "closed"}
 
+        cooldown_until_iso = None
+        cooldown_remaining = 0
+        now = datetime.now(timezone.utc)
+
         # Idempotent closure
         if conv.conversation_state != "closed":
             conv.conversation_state = "closed"
-            conv.ended_at = datetime.now(timezone.utc)
+            conv.ended_at = now
             conv.closed_by_user_id = user_id
 
             # End linked match
             m_res = await self.db.execute(select(ListenerMatch).where(ListenerMatch.id == conv.match_id))
             match = m_res.scalar_one_or_none()
             if match and not match.ended_at:
-                match.ended_at = datetime.now(timezone.utc)
+                match.ended_at = now
                 match.end_reason_code = "completed"
+
+            # Mandatory 60s Volunteer Cooldown (US-015)
+            l_res = await self.db.execute(select(ListenerProfile).where(ListenerProfile.id == conv.listener_id))
+            listener_prof = l_res.scalar_one_or_none()
+            if listener_prof:
+                cu = now + timedelta(seconds=60)
+                listener_prof.cooldown_until = cu
+                cooldown_until_iso = cu.isoformat()
+                cooldown_remaining = 60
 
             await self.db.commit()
 
@@ -751,10 +851,30 @@ class PeerService(BaseService):
             await manager.broadcast(str(c_uuid), {
                 "type": "session_closed",
                 "conversation_id": str(c_uuid),
-                "closed_by_user_id": user_id
+                "closed_by_user_id": user_id,
+                "cooldown_seconds": cooldown_remaining,
+            })
+            peer_queue_event_bus.publish("session_closed", {
+                "conversation_id": str(c_uuid),
+                "member_id": conv.member_id,
+                "listener_id": str(conv.listener_id),
+                "closed_by_user_id": user_id,
+                "cooldown_until": cooldown_until_iso,
+                "cooldown_remaining_seconds": cooldown_remaining,
+            })
+            member_event_bus.publish(conv.member_id, "session_closed", {
+                "conversation_id": str(c_uuid),
+                "closed_by_user_id": user_id,
             })
 
-        return {"status": "success", "conversation_id": str(c_uuid), "conversation_state": "closed", "state": "closed"}
+        return {
+            "status": "success",
+            "conversation_id": str(c_uuid),
+            "conversation_state": "closed",
+            "state": "closed",
+            "cooldown_until": cooldown_until_iso,
+            "cooldown_remaining_seconds": cooldown_remaining,
+        }
 
     async def submit_feedback(self, user_id: str, conversation_id: str, payload: FeedbackCreate) -> dict:
         try:
@@ -804,12 +924,70 @@ class PeerService(BaseService):
             listener.total_conversations = new_total
             listener.rating = new_rating
 
+        # Persist post-session MoodEntry + opt-in encrypted JournalEntry atomically
+        mood_entry_id = None
+        journal_entry_id = None
+        now = datetime.now(timezone.utc)
+
+        if payload.post_mood_score is not None:
+            score_val = int(round(float(payload.post_mood_score)))
+            mood_code = "peaceful" if score_val >= 8 else ("calm" if score_val >= 6 else ("neutral" if score_val >= 4 else "stressed"))
+            valence = "positive" if score_val >= 7 else ("neutral" if score_val >= 5 else "negative")
+            mood_entry = MoodEntry(
+                id=uuid.uuid4(),
+                member_id=user_id,
+                mood_code=mood_code,
+                valence=valence,
+                arousal="calm",
+                scale_value=score_val,
+                recorded_at=now,
+                note_ciphertext=encrypt_content(
+                    f"Post-peer-session mood ({payload.post_mood_label or mood_code}). Rating: {payload.rating}/5. {raw_text}".strip()
+                )[0],
+                key_version=kv,
+            )
+            self.db.add(mood_entry)
+            await self.db.flush()
+            mood_entry_id = str(mood_entry.id)
+
+        if payload.sync_to_journal:
+            j_title = f"Reflection: Peer Support Session ({payload.post_mood_label or 'Grounded'})"
+            j_body = (
+                f"Post-session feeling: {payload.post_mood_label or 'Calm'} ({payload.post_mood_score or '-'}/10). "
+                f"Listener empathy rating: {payload.rating}/5. Reflection: {raw_text or 'Felt heard and supported.'}"
+            )
+            title_ct, title_kv = encrypt_content(j_title)
+            body_ct, _ = encrypt_content(j_body)
+            j_entry = JournalEntry(
+                id=uuid.uuid4(),
+                member_id=user_id,
+                title_ciphertext=title_ct,
+                body_ciphertext=body_ct,
+                key_version=title_kv,
+                visibility="private",
+                created_at=now,
+                updated_at=now,
+            )
+            self.db.add(j_entry)
+            await self.db.flush()
+            journal_entry_id = str(j_entry.id)
+
         await self.db.commit()
         await self.db.refresh(feedback)
 
+        member_event_bus.publish(user_id, "feedback_submitted", {
+            "conversation_id": str(c_uuid),
+            "feedback_id": str(feedback.id),
+            "mood_entry_id": mood_entry_id,
+            "journal_entry_id": journal_entry_id,
+            "rating": payload.rating,
+        })
+
         return {
             "status": "success",
-            "feedback_id": str(feedback.id)
+            "feedback_id": str(feedback.id),
+            "mood_entry_id": mood_entry_id,
+            "journal_entry_id": journal_entry_id,
         }
 
     async def save_soap_note(self, user_id: str, conversation_id: str, payload: SoapNoteCreate) -> dict:
@@ -882,30 +1060,184 @@ class PeerService(BaseService):
             conv.ended_at = datetime.now(timezone.utc)
             conv.closed_by_user_id = user_id
 
-        soap_content = f"[SOAP RECORD]\nS: {payload.subjective}\nO: {payload.objective}\nA: {payload.assessment}\nP: {payload.plan}"
-        ct, kv = encrypt_content(soap_content)
+        now = datetime.now(timezone.utc)
+        s_ct, kv = encrypt_content(payload.subjective)
+        o_ct, _ = encrypt_content(payload.objective)
+        a_ct, _ = encrypt_content(payload.assessment)
+        p_ct, _ = encrypt_content(payload.plan)
 
-        seq_q = await self.db.execute(select(func.coalesce(func.max(PeerMessage.sequence_no), 0)).where(PeerMessage.conversation_id == c_uuid))
-        seq = (seq_q.scalar() or 0) + 1
-
-        msg = PeerMessage(
-            id=uuid.uuid4(),
-            conversation_id=c_uuid,
-            sequence_no=seq,
-            sender_user_id=user_id,
-            content_ciphertext=ct,
-            key_version=kv,
-            delivery_state="delivered",
-            sent_at=datetime.now(timezone.utc)
+        soap_res = await self.db.execute(
+            select(PeerSoapRecord).where(PeerSoapRecord.conversation_id == c_uuid)
         )
-        self.db.add(msg)
+        soap_rec = soap_res.scalar_one_or_none()
+        if soap_rec:
+            soap_rec.subjective_ciphertext = s_ct
+            soap_rec.objective_ciphertext = o_ct
+            soap_rec.assessment_ciphertext = a_ct
+            soap_rec.plan_ciphertext = p_ct
+            soap_rec.key_version = kv
+            soap_rec.duration_seconds = payload.duration_seconds or soap_rec.duration_seconds
+            soap_rec.updated_at = now
+        else:
+            soap_rec = PeerSoapRecord(
+                id=uuid.uuid4(),
+                conversation_id=c_uuid,
+                member_id=conv.member_id,
+                listener_id=conv.listener_id,
+                subjective_ciphertext=s_ct,
+                objective_ciphertext=o_ct,
+                assessment_ciphertext=a_ct,
+                plan_ciphertext=p_ct,
+                key_version=kv,
+                duration_seconds=payload.duration_seconds or 0,
+                created_at=now,
+                updated_at=now,
+            )
+            self.db.add(soap_rec)
+
+        # Ensure mandatory 60s volunteer cooldown window on ListenerProfile
+        l_res = await self.db.execute(select(ListenerProfile).where(ListenerProfile.id == conv.listener_id))
+        listener_prof = l_res.scalar_one_or_none()
+        cooldown_until = None
+        cooldown_remaining = 0
+        if listener_prof:
+            existing_cu = to_utc(listener_prof.cooldown_until) if listener_prof.cooldown_until else None
+            if not existing_cu or existing_cu <= now:
+                listener_prof.cooldown_until = now + timedelta(seconds=60)
+            cooldown_until = to_utc(listener_prof.cooldown_until)
+            cooldown_remaining = max(0, int((cooldown_until - now).total_seconds()))
+
         await self.db.commit()
+        await self.db.refresh(soap_rec)
+
+        peer_queue_event_bus.publish("soap_saved", {
+            "conversation_id": str(c_uuid),
+            "soap_id": str(soap_rec.id),
+            "listener_id": str(conv.listener_id),
+            "cooldown_remaining_seconds": cooldown_remaining,
+        })
 
         return {
             "status": "success",
+            "soap_id": str(soap_rec.id),
             "conversation_id": str(c_uuid),
             "message": "SOAP record encrypted and saved to PostgreSQL",
-            "saved_at": datetime.now(timezone.utc).isoformat()
+            "cooldown_until": cooldown_until.isoformat() if cooldown_until else None,
+            "cooldown_remaining_seconds": cooldown_remaining,
+            "saved_at": now.isoformat()
+        }
+
+    async def get_soap_note(self, user_id: str, conversation_id: str) -> dict:
+        try:
+            c_uuid = uuid.UUID(conversation_id)
+        except (ValueError, AttributeError):
+            c_uuid = uuid.uuid5(uuid.NAMESPACE_DNS, str(conversation_id))
+
+        res = await self.db.execute(select(PeerSoapRecord).where(PeerSoapRecord.conversation_id == c_uuid))
+        rec = res.scalar_one_or_none()
+        if not rec:
+            raise HTTPException(status_code=404, detail="SOAP record not found.")
+
+        return {
+            "id": str(rec.id),
+            "conversation_id": str(rec.conversation_id),
+            "subjective": decrypt_content(rec.subjective_ciphertext, rec.key_version),
+            "objective": decrypt_content(rec.objective_ciphertext, rec.key_version),
+            "assessment": decrypt_content(rec.assessment_ciphertext, rec.key_version),
+            "plan": decrypt_content(rec.plan_ciphertext, rec.key_version),
+            "duration_seconds": rec.duration_seconds,
+            "created_at": rec.created_at.isoformat() if rec.created_at else None,
+        }
+
+    async def suggest_copilot_prompts(self, user_id: str, conversation_id: str, payload: PeerCopilotRequest) -> dict:
+        """
+        Non-Clinical Listener Copilot (US-020):
+        Generates context-aware, strictly non-clinical active-listening prompts
+        based on recent conversation messages and session topic (never diagnosing or prescribing).
+        """
+        messages_text = " ".join(
+            str(m.get("text") or m.get("content") or "")
+            for m in (payload.recent_messages or [])[-8:]
+        )
+        # If no messages passed, pull latest decrypted messages from PG
+        if not messages_text.strip():
+            try:
+                db_msgs = await self.list_messages(conversation_id, user_id)
+                messages_text = " ".join(str(m.get("content") or "") for m in db_msgs[-6:])
+            except Exception:
+                pass
+
+        combined = f"{payload.topic or ''} {messages_text}".lower()
+        suggestions = []
+
+        if any(k in combined for k in ["sleep", "insomnia", "night", "tired", "racing", "restless"]):
+            suggestions.append({
+                "id": "cop-sleep",
+                "prompt": "When evening comes and thoughts start speeding up, what usually helps your body feel even 5% more settled?",
+                "rationale": "Explores personal wind-down rituals without giving sleep-disorder advice",
+                "category": "Rest & Wind-Down",
+            })
+
+        if any(k in combined for k in ["work", "deadline", "burnout", "pressure", "boss", "exam", "study"]):
+            suggestions.append({
+                "id": "cop-work",
+                "prompt": "It sounds like you have been carrying heavy expectations all week. Which single weight feels heaviest today?",
+                "rationale": "Validates workload strain and helps break overwhelm into one manageable thread",
+                "category": "Validation & Pacing",
+            })
+
+        if any(k in combined for k in ["anxiet", "panic", "heart", "breath", "chest", "tense", "overwhelm"]):
+            suggestions.append({
+                "id": "cop-somatic",
+                "prompt": "Would you like to pause together for two slow 4-7-8 breaths right here before we unpack that further?",
+                "rationale": "Offers collaborative somatic co-regulation in-the-moment",
+                "category": "Somatic Grounding",
+            })
+
+        if any(k in combined for k in ["alone", "isolated", "lonely", "nobody", "friend", "family"]):
+            suggestions.append({
+                "id": "cop-connection",
+                "prompt": "Thank you for trusting this space with how isolating things have felt. Who in your week feels safest to be around, even briefly?",
+                "rationale": "Supports gentle social connection reflection while maintaining peer boundaries",
+                "category": "Connection & Support",
+            })
+
+        # Always pad with warm active-listening defaults so 4 tailored suggestions are ready
+        defaults = [
+            {
+                "id": "cop-reflect",
+                "prompt": "I am hearing how draining this has been for you. Would you like me to just listen right now, or think through one gentle step for tonight?",
+                "rationale": "Member-led consent check respects member agency",
+                "category": "Member Agency",
+            },
+            {
+                "id": "cop-feelings",
+                "prompt": "If that feeling in your chest or shoulders had words right now, what would it be asking for most?",
+                "rationale": "Invites embodied emotional awareness through open-ended curiosity",
+                "category": "Reflective Listening",
+            },
+            {
+                "id": "cop-strengths",
+                "prompt": "Even with everything on your plate, you showed up here to talk it through — what helped you get through today so far?",
+                "rationale": "Affirms resilience and everyday coping anchors",
+                "category": "Strengths Affirmation",
+            },
+            {
+                "id": "cop-close",
+                "prompt": "As we check in on time, what is one small comforting thing you can give yourself right after our call ends?",
+                "rationale": "Supports a grounded transition back into the member's day",
+                "category": "Warm Transition",
+            },
+        ]
+        for item in defaults:
+            if len(suggestions) >= 4:
+                break
+            suggestions.append(item)
+
+        return {
+            "conversation_id": str(conversation_id),
+            "non_clinical_notice": "Peer Support Copilot • Review before sending • Not medical or diagnostic guidance",
+            "suggestions": suggestions[:4],
         }
 
     async def update_listener_profile(self, user_id: str, payload: ListenerProfileUpdate) -> dict:

@@ -4,19 +4,29 @@ Agents interact with domain microservices strictly via JSON-RPC 2.0 over MCP
 or Engine 3's authenticated /mcp/call gateway, with exponential backoff retries.
 """
 import asyncio
+import logging
 import os
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 
 class MCPToolExecutionError(Exception):
     """Raised when an MCP tool call returns a JSON-RPC or HTTP error."""
 
 
+def resolve_mcp_gateway_url() -> str:
+    return os.getenv(
+        "MCP_GATEWAY_URL",
+        f"{os.getenv('CORE_API_URL', 'http://localhost:8080').rstrip('/')}/mcp/call",
+    )
+
+
 class MindSpaceMCPClient:
-    """Async MCP client for invoking authorized domain tools with JWT ABAC propagation."""
+    """Async & Sync MCP client for invoking authorized domain tools with JWT ABAC propagation."""
 
     def __init__(
         self,
@@ -24,12 +34,26 @@ class MindSpaceMCPClient:
         timeout_seconds: float = 2.5,
         max_retries: int = 2,
     ):
-        self.gateway_url = mcp_gateway_url or os.getenv(
-            "MCP_GATEWAY_URL",
-            f"{os.getenv('CORE_API_URL', 'http://localhost:8080')}/mcp/call",
-        )
-        self.timeout = httpx.Timeout(timeout_seconds, connect=1.0)
+        self.gateway_url = mcp_gateway_url or resolve_mcp_gateway_url()
+        self.timeout = httpx.Timeout(timeout_seconds, connect=min(timeout_seconds, 2.0))
         self.max_retries = max_retries
+
+    async def list_tools(self) -> List[Dict[str, Any]]:
+        """Fetches the typed MCP tool catalog from Engine 3's /mcp/tools endpoint."""
+        tools_url = self.gateway_url.rsplit("/call", 1)[0] + "/tools"
+        for attempt in range(self.max_retries + 1):
+            try:
+                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                    res = await client.get(tools_url)
+                    if res.status_code == 200:
+                        data = res.json()
+                        return data if isinstance(data, list) else data.get("tools", [])
+                    logger.warning(f"[mcp-client] GET {tools_url} returned {res.status_code}")
+            except Exception as exc:
+                logger.warning(f"[mcp-client] GET {tools_url} attempt {attempt + 1} failed: {exc}")
+                if attempt < self.max_retries:
+                    await asyncio.sleep(0.1 * (2**attempt))
+        return []
 
     async def invoke_tool(
         self,
@@ -84,7 +108,7 @@ class MindSpaceMCPClient:
         auth_token: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Invokes Engine 3's typed /mcp/call REST endpoint using the same retry policy.
+        Invokes Engine 3's typed /mcp/call REST endpoint using exponential backoff retries.
         """
         headers: Dict[str, str] = {"Content-Type": "application/json"}
         if auth_token:
@@ -108,3 +132,29 @@ class MindSpaceMCPClient:
         raise MCPToolExecutionError(
             f"Core MCP tool '{tool_name}' failed: {last_exc}"
         )
+
+    def call_core_mcp_sync(
+        self,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        auth_token: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Non-throwing synchronous helper for LangGraph sync nodes to invoke Engine 3's
+        /mcp/call gateway cleanly without spawning nested asyncio event loops.
+        """
+        headers: Dict[str, str] = {"Content-Type": "application/json"}
+        if auth_token:
+            headers["Authorization"] = f"Bearer {auth_token}"
+        try:
+            with httpx.Client(timeout=self.timeout) as client:
+                response = client.post(
+                    self.gateway_url,
+                    json={"tool_name": tool_name, "arguments": arguments},
+                    headers=headers,
+                )
+                if response.status_code == 200:
+                    return response.json()
+        except Exception:
+            pass
+        return None

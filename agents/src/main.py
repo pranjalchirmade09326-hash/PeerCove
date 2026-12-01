@@ -30,9 +30,10 @@ from dotenv import load_dotenv
 # Load environment variables from agents/.env
 load_dotenv(agents_root / ".env")
 
-from src.orchestrator import orchestrator_app, build_initial_state, resume_listener_saga
+from src.orchestrator import orchestrator_app, build_initial_state, resume_listener_saga, route_next_node
 from src.nodes.voice_service import synthesize_speech, transcribe_audio
 from src.nodes.llm_client import invoke_gemini_chat
+from src.tools.mcp_client import MindSpaceMCPClient, resolve_mcp_gateway_url
 from src.auth import validate_token, validate_token_async, verify_token, AuthenticationError
 from src.observability.tracer import instrument_app
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
@@ -104,6 +105,93 @@ class SagaResumeRequest(BaseModel):
     listener_name: str
     wait_duration_seconds: Optional[float] = 0.0
 
+async def dispatch_safety_mcp_escalation(
+    member_id: str,
+    reason: str,
+    source_channel: str,
+    auth_token: Optional[str] = None,
+    safety_case_id: Optional[str] = None,
+) -> None:
+    """Non-blocking Safety MCP escalation dispatched outside the <2ms Safety Sentinel hot path."""
+    client = MindSpaceMCPClient(timeout_seconds=1.5, max_retries=1)
+    safe_reason = (reason or "crisis_signal_detected")[:300]
+    try:
+        await client.call_core_mcp(
+            "trigger_crisis_escalation",
+            {
+                "member_id": member_id or "member-sanctuary",
+                "reason": safe_reason,
+                "source_channel": source_channel,
+                "safety_case_id": safety_case_id,
+            },
+            auth_token=auth_token,
+        )
+    except Exception as exc:
+        logger.warning(f"[safety-mcp] trigger_crisis_escalation skipped/failed ({source_channel}): {exc}")
+
+    try:
+        await client.call_core_mcp(
+            "create_safety_incident_case",
+            {
+                "member_id": member_id or "member-sanctuary",
+                "case_id": safety_case_id,
+                "source_channel": source_channel,
+                "severity": "critical",
+                "summary": safe_reason,
+            },
+            auth_token=auth_token,
+        )
+    except Exception as exc:
+        logger.warning(f"[safety-mcp] create_safety_incident_case skipped/failed ({source_channel}): {exc}")
+
+def resolve_executed_node(initial_state: Dict[str, Any], final_state: Dict[str, Any]) -> str:
+    """Determines which of the 7 LangGraph nodes handled this execution turn."""
+    if final_state.get("is_crisis"):
+        return "safety_sentinel"
+    explicit = final_state.get("active_node")
+    if explicit and explicit != "safety_sentinel":
+        return str(explicit)
+    routed = route_next_node(initial_state)
+    return "safety_sentinel" if routed == "__end__" else str(routed)
+
+
+async def report_agent_execution(
+    session_id: str,
+    member_id: str,
+    active_node: str,
+    final_state: Dict[str, Any],
+    source_channel: str = "intake_sse",
+) -> None:
+    """Non-blocking telemetry push to Engine 3 PostgreSQL & live SSE stream."""
+    import httpx
+    orch_url = resolve_mcp_gateway_url().rsplit("/mcp/call", 1)[0] + "/api/v1/orchestration/executions"
+    payload = {
+        "session_id": session_id,
+        "member_id": member_id or "member-sanctuary",
+        "active_node": active_node,
+        "active_tier": int(final_state.get("active_tier", 1)),
+        "triage_score": final_state.get("triage_score"),
+        "is_crisis": bool(final_state.get("is_crisis", False)),
+        "safety_case_id": final_state.get("safety_case_id"),
+        "sentinel_latency_ms": final_state.get("sentinel_latency_ms"),
+        "match_request_id": final_state.get("match_request_id"),
+        "matched_listener_name": final_state.get("matched_listener_name"),
+        "saga_status": final_state.get("saga_status"),
+        "source_channel": source_channel,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=1.5) as client:
+            await client.post(orch_url, json=payload)
+    except Exception as exc:
+        logger.debug(f"[orchestration-telemetry] skipped: {exc}")
+
+
+@app.get("/api/v1/mcp/tools")
+async def list_mcp_tools_proxy():
+    """Lists all Engine 3 MCP Gateway tools visible to the multi-agent orchestrator."""
+    tools = await MindSpaceMCPClient(timeout_seconds=2.5, max_retries=1).list_tools()
+    return {"tools": tools, "count": len(tools)}
+
 @app.post("/api/v1/sagas/{session_id}/resume")
 async def resume_saga_endpoint(session_id: str, req: SagaResumeRequest):
     """Rehydrates a suspended listener-matching saga checkpoint upon human acceptance."""
@@ -113,6 +201,15 @@ async def resume_saga_endpoint(session_id: str, req: SagaResumeRequest):
             listener_id=req.listener_id,
             listener_name=req.listener_name,
             wait_duration_seconds=req.wait_duration_seconds or 0.0,
+        )
+        asyncio.create_task(
+            report_agent_execution(
+                session_id=session_id,
+                member_id=updated_state.get("member_id", "member-sanctuary"),
+                active_node="peer_matcher",
+                final_state=updated_state,
+                source_channel="saga_resume",
+            )
         )
         return {
             "session_id": session_id,
@@ -142,12 +239,42 @@ async def chat_endpoint(req: ChatRequest, authorization: Optional[str] = Header(
         config={"configurable": {"thread_id": req.session_id}},
     )
     latest_reply = final_state["messages"][-1]
+    is_crisis = bool(final_state.get("is_crisis", False))
+    safety_case_id = final_state.get("safety_case_id")
+    active_node = resolve_executed_node(initial_state, final_state)
+    sentinel_latency_ms = final_state.get("sentinel_latency_ms")
+    asyncio.create_task(
+        report_agent_execution(
+            session_id=req.session_id,
+            member_id=req.member_id,
+            active_node=active_node,
+            final_state=final_state,
+            source_channel="chat",
+        )
+    )
+    if is_crisis:
+        last_user_msg = next(
+            (m.get("content", "") for m in reversed(req.messages) if m.get("role") == "user"),
+            "",
+        )
+        asyncio.create_task(
+            dispatch_safety_mcp_escalation(
+                member_id=req.member_id,
+                reason=last_user_msg,
+                source_channel="chat",
+                auth_token=token,
+                safety_case_id=safety_case_id,
+            )
+        )
 
     return {
         "session_id": req.session_id,
         "reply": latest_reply,
-        "is_crisis": final_state.get("is_crisis", False),
-        "safety_case_id": final_state.get("safety_case_id"),
+        "active_node": active_node,
+        "active_tier": int(final_state.get("active_tier", 1)),
+        "sentinel_latency_ms": sentinel_latency_ms,
+        "is_crisis": is_crisis,
+        "safety_case_id": safety_case_id,
         "matched_listener": final_state.get("matched_listener_name"),
         "match_request_id": final_state.get("match_request_id"),
         "saga_status": final_state.get("saga_status"),
@@ -202,6 +329,27 @@ async def intake_stream_endpoint(req: IntakeRequest, authorization: Optional[str
         matched_listener_name = final_state.get("matched_listener_name")
         safety_case_id = final_state.get("safety_case_id")
         triage_score = final_state.get("triage_score")
+        active_node = resolve_executed_node(initial_state, final_state)
+        sentinel_latency_ms = final_state.get("sentinel_latency_ms")
+        asyncio.create_task(
+            report_agent_execution(
+                session_id=sess_id,
+                member_id=req.member_id or "member-sanctuary",
+                active_node=active_node,
+                final_state=final_state,
+                source_channel="intake_sse",
+            )
+        )
+        if is_crisis:
+            asyncio.create_task(
+                dispatch_safety_mcp_escalation(
+                    member_id=req.member_id or "member-sanctuary",
+                    reason=req.message,
+                    source_channel="intake_sse",
+                    auth_token=token,
+                    safety_case_id=safety_case_id,
+                )
+            )
     except Exception as e:
         logger.error(f"[intake_stream_endpoint] LangGraph orchestration error: {e}", exc_info=True)
         reply_content = "Thank you for sharing. I am here listening to you with empathy and care."
@@ -212,6 +360,8 @@ async def intake_stream_endpoint(req: IntakeRequest, authorization: Optional[str
         matched_listener_name = None
         safety_case_id = None
         triage_score = None
+        active_node = "intake"
+        sentinel_latency_ms = None
 
     # Commit assistant response to session memory (bounded to 200 sessions)
     history.append({"role": "assistant", "content": reply_content})
@@ -236,6 +386,8 @@ async def intake_stream_endpoint(req: IntakeRequest, authorization: Optional[str
             end_payload = json.dumps({
                 "type": "agent_end",
                 "session_id": sess_id,
+                "active_node": active_node,
+                "sentinel_latency_ms": sentinel_latency_ms,
                 "is_crisis": is_crisis,
                 "active_tier": active_tier,
                 "triage_score": triage_score,
@@ -482,7 +634,26 @@ async def voice_websocket_endpoint(websocket: WebSocket):
 
                         # Spoken guidance synthesis (TTS)
                         spoken_text = reply
+                        if "final_state" in locals() and isinstance(final_state, dict):
+                            asyncio.create_task(
+                                report_agent_execution(
+                                    session_id=sess_id,
+                                    member_id=member_id or "member-sanctuary",
+                                    active_node=resolve_executed_node(initial_state, final_state),
+                                    final_state=final_state,
+                                    source_channel="voice_ws",
+                                )
+                            )
                         if is_crisis:
+                            asyncio.create_task(
+                                dispatch_safety_mcp_escalation(
+                                    member_id=member_id or "member-sanctuary",
+                                    reason=transcript,
+                                    source_channel="voice_ws",
+                                    auth_token=token,
+                                    safety_case_id=final_state.get("safety_case_id") if "final_state" in locals() else None,
+                                )
+                            )
                             spoken_text = (
                                 "Please know that immediate support is available. "
                                 "You can call Tele-MANAS at 14416 or dial emergency at 112. "
@@ -546,7 +717,26 @@ async def voice_websocket_endpoint(websocket: WebSocket):
                         session_history.append({"role": "assistant", "content": reply})
 
                         spoken_text = reply
+                        if "final_state" in locals() and isinstance(final_state, dict):
+                            asyncio.create_task(
+                                report_agent_execution(
+                                    session_id=sess_id,
+                                    member_id=member_id or "member-sanctuary",
+                                    active_node=resolve_executed_node(initial_state, final_state),
+                                    final_state=final_state,
+                                    source_channel="voice_ws_text",
+                                )
+                            )
                         if is_crisis:
+                            asyncio.create_task(
+                                dispatch_safety_mcp_escalation(
+                                    member_id=member_id or "member-sanctuary",
+                                    reason=user_text,
+                                    source_channel="voice_ws_text",
+                                    auth_token=token,
+                                    safety_case_id=final_state.get("safety_case_id") if "final_state" in locals() else None,
+                                )
+                            )
                             spoken_text = (
                                 "Please know that immediate support is available. "
                                 "You can reach Tele-MANAS at 14416 or call emergency services at 112. "

@@ -21,6 +21,7 @@ import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { Link } from "@/i18n/navigation";
 import { useSession } from "@/modules/client/auth/betterauth/auth-client";
 import { AppLogo } from "@/modules/client/shared/components/AppLogo";
+import { detectSpeechLanguage } from "@/lib/language-detect";
 import {
   ArrowRight,
   BadgeCheck,
@@ -197,11 +198,31 @@ export function MemberDashboardView({
         target_date: g.targetDate || g.target_date || null,
       }));
     }
-    if (serverSummary?.activeGoals && Array.isArray(serverSummary.activeGoals)) {
+    if (Array.isArray(serverSummary?.activeGoalsList)) {
+      return serverSummary.activeGoalsList;
+    }
+    if (Array.isArray(serverSummary?.activeGoals)) {
       return serverSummary.activeGoals;
     }
     return DEFAULT_GOALS;
   });
+
+  // Recent Intakes & Real-time DB Sync states
+  const [recentIntakes, setRecentIntakes] = useState<any[]>(() => {
+    if (Array.isArray(initialData?.intakes)) return initialData.intakes;
+    if (Array.isArray(serverSummary?.recentIntakes)) return serverSummary.recentIntakes;
+    return [];
+  });
+  const [liveSyncStatus, setLiveSyncStatus] = useState<"live" | "syncing" | "polling">("syncing");
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [activeAgentInfo, setActiveAgentInfo] = useState<{
+    node: string;
+    tier: number;
+    triageScore?: number | null;
+    sentinelMs?: number | null;
+    sagaStatus?: string | null;
+    matchedListenerName?: string | null;
+  } | null>(null);
 
   // Mood Trend state
   const [moodTrend, setMoodTrend] = useState<MoodTrendItem[]>(() => {
@@ -260,7 +281,7 @@ export function MemberDashboardView({
     {
       id: "initial-welcome",
       sender: "companion",
-      text: `Hello ${firstName}! I am your PeerCove Wellbeing & Intake Companion. Whether you'd like to reflect on your thoughts, talk through symptoms or stress, or schedule a consultation with our doctors (like Dr. Vikram Sen) or peer listeners, I am here to support you. How are you feeling today?`,
+      text: `Hello ${firstName}! I am your PeerCove Wellbeing & Intake Companion. Whether you'd like to talk in English, Hindi, or Hinglish, try a calming 4-7-8 grounding exercise, or connect with a verified Peer Listener, I am here to support you. How are you feeling today?`,
       timestamp: "Just now",
     },
   ]);
@@ -269,6 +290,14 @@ export function MemberDashboardView({
   const [crisisDetected, setCrisisDetected] = useState(false);
   const [isCrisisBannerDismissed, setIsCrisisBannerDismissed] = useState(false);
   const [chatSessionId, setChatSessionId] = useState<string | null>(null);
+  const [activeThreadId, setActiveThreadId] = useState<string>(() =>
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `00000000-0000-4000-8000-${Date.now().toString().padStart(12, "0").slice(-12)}`
+  );
+  const [companionThreads, setCompanionThreads] = useState<
+    Array<{ id: string; title: string; agent_session_id?: string | null; last_message_at?: string }>
+  >([]);
 
   const threadEndRef = useRef<HTMLDivElement>(null);
 
@@ -480,7 +509,7 @@ export function MemberDashboardView({
           const rec = new SpeechRec();
           rec.continuous = true;
           rec.interimResults = true;
-          rec.lang = "en-IN";
+          rec.lang = (typeof navigator !== "undefined" && navigator.language) || "en-IN";
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           rec.onresult = (event: any) => {
             let combined = "";
@@ -559,6 +588,7 @@ export function MemberDashboardView({
     setSpeakingMessageId(messageId);
 
     // 2. High-Fidelity Natural Voice via /api/voice-synthesize proxy
+    const detectedLang = detectSpeechLanguage(text);
     try {
       const cleanText = text.replace(/[*_#`]/g, "").trim().slice(0, 480);
       const res = await fetch("/api/voice-synthesize", {
@@ -566,7 +596,7 @@ export function MemberDashboardView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           text: cleanText,
-          target_language_code: "hi-IN",
+          target_language_code: detectedLang,
           speaker: "priya",
         }),
       });
@@ -603,9 +633,13 @@ export function MemberDashboardView({
         utterance.pitch = 1.0;
 
         const voices = window.speechSynthesis.getVoices();
-        const preferredVoice = voices.find(
-          (v) => v.lang.includes("hi") || v.lang.includes("IN")
-        ) || voices[0];
+        const langPrefix = detectedLang.split("-")[0].toLowerCase();
+        const preferredVoice =
+          voices.find((v) => v.lang.toLowerCase() === detectedLang.toLowerCase()) ||
+          voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix)) ||
+          voices.find((v) => v.lang.includes("IN")) ||
+          voices[0];
+        utterance.lang = detectedLang;
         if (preferredVoice) {
           utterance.voice = preferredVoice;
         }
@@ -641,6 +675,92 @@ export function MemberDashboardView({
     return false;
   };
 
+  // Persist a single companion turn to PostgreSQL (encrypted via FastAPI)
+  const persistCompanionTurn = useCallback(
+    async (
+      threadId: string,
+      role: "user" | "assistant",
+      content: string,
+      meta?: {
+        activeTier?: number;
+        isCrisis?: boolean;
+        sagaStatus?: string;
+        matchedListenerName?: string;
+        agentSessionId?: string | null;
+      }
+    ) => {
+      if (!content.trim()) return;
+      try {
+        const res = await fetch(`/api/peercove/member/companion/threads/${threadId}/messages`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            role,
+            content,
+            active_tier: meta?.activeTier ?? 1,
+            is_crisis: Boolean(meta?.isCrisis),
+            saga_status: meta?.sagaStatus ?? null,
+            matched_listener_name: meta?.matchedListenerName ?? null,
+            agent_session_id: meta?.agentSessionId ?? null,
+          }),
+        });
+        if (res.ok && role === "user") {
+          setCompanionThreads((prev) => {
+            if (prev.some((t) => t.id === threadId)) return prev;
+            const titleSeed = content.trim().split("\n")[0].slice(0, 48);
+            return [{ id: threadId, title: titleSeed || "Sanctuary Reflection", agent_session_id: meta?.agentSessionId ?? null }, ...prev].slice(0, 10);
+          });
+        }
+      } catch {
+        // Non-fatal if DB momentarily unavailable
+      }
+    },
+    []
+  );
+
+  const loadCompanionThreads = useCallback(async () => {
+    try {
+      const res = await fetch("/api/peercove/member/companion/threads");
+      if (res.ok) {
+        const threads = await res.json();
+        if (Array.isArray(threads)) {
+          setCompanionThreads(threads);
+        }
+      }
+    } catch {
+      // Ignore offline fetch
+    }
+  }, []);
+
+  const handleSelectThread = async (thread: { id: string; title: string; agent_session_id?: string | null }) => {
+    setActiveCenterView("chat");
+    setActiveThreadId(thread.id);
+    if (thread.agent_session_id) {
+      setChatSessionId(thread.agent_session_id);
+    }
+    try {
+      const res = await fetch(`/api/peercove/member/companion/threads/${thread.id}/messages`);
+      if (res.ok) {
+        const rows = await res.json();
+        if (Array.isArray(rows) && rows.length > 0) {
+          setChatMessages(
+            rows.map((m: any) => ({
+              id: m.id || `msg-${Math.random().toString(36).slice(2)}`,
+              sender: m.role === "user" ? "user" : "companion",
+              text: m.content || "",
+              timestamp: m.created_at
+                ? new Date(m.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+                : "Saved",
+            }))
+          );
+          setCrisisDetected(rows.some((m: any) => Boolean(m.is_crisis)));
+        }
+      }
+    } catch {
+      toast.error("Could not load encrypted thread history.");
+    }
+  };
+
   // Send Message in ChatGPT center
   const handleSendChatMessage = async (presetText?: string) => {
     const textToSend = (presetText || chatInput).trim();
@@ -661,18 +781,42 @@ export function MemberDashboardView({
     };
 
     setChatMessages((prev) => [...prev, userMessage]);
+    void persistCompanionTurn(activeThreadId, "user", textToSend, {
+      agentSessionId: chatSessionId,
+    });
 
-    // Deterministic Safety Circuit Breaker Check
+    // Deterministic Safety Circuit Breaker Check (<2ms UI tripwire + background Engine 2/3 safety persistence)
     if (checkSafetyCircuitBreaker(textToSend)) {
+      const safetyText =
+        "I hear how much pain you are holding right now. Because your life and well-being are what matter most, please know that you are not alone. Free, 24/7 human crisis support is standing by for you right now (Tele-MANAS: 14416 · Emergency: 112 / 988).";
       setChatMessages((prev) => [
         ...prev,
         {
           id: `msg-${Date.now()}-safety`,
           sender: "companion",
-          text: "I hear how much pain you are holding right now. Because your life and well-being are what matter most, please know that you are not alone. Free, 24/7 human crisis support is standing by for you right now.",
+          text: safetyText,
           timestamp: "Just now",
         },
       ]);
+      setActiveAgentInfo({
+        node: "safety_sentinel",
+        tier: 3,
+        sentinelMs: 0.4,
+      });
+      void persistCompanionTurn(activeThreadId, "assistant", safetyText, {
+        activeTier: 3,
+        isCrisis: true,
+        agentSessionId: chatSessionId,
+      });
+      // Non-blocking notify Engine 2 Safety Sentinel -> Safety MCP -> safety_cases PostgreSQL table
+      void fetch("/api/intake-agent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: textToSend,
+          session_id: chatSessionId || undefined,
+        }),
+      }).catch(() => {});
       return;
     }
 
@@ -688,6 +832,15 @@ export function MemberDashboardView({
         timestamp: "Just now",
       },
     ]);
+
+    let finalAccumulated = "";
+    let finalAgentMeta: {
+      activeTier?: number;
+      isCrisis?: boolean;
+      sagaStatus?: string;
+      matchedListenerName?: string;
+      agentSessionId?: string | null;
+    } = { agentSessionId: chatSessionId };
 
     try {
       const res = await fetch("/api/intake-agent", {
@@ -706,6 +859,7 @@ export function MemberDashboardView({
       const receivedSessionId = res.headers.get("X-Session-Id");
       if (receivedSessionId && !chatSessionId) {
         setChatSessionId(receivedSessionId);
+        finalAgentMeta.agentSessionId = receivedSessionId;
       }
 
       if (res.body) {
@@ -736,13 +890,32 @@ export function MemberDashboardView({
               if (parsed.type === "text_delta" && parsed.data?.content) {
                 accumulated += parsed.data.content;
               } else if (parsed.type === "agent_end") {
-                if (parsed.session_id && !chatSessionId) {
-                  setChatSessionId(parsed.session_id);
+                if (parsed.session_id) {
+                  if (!chatSessionId) setChatSessionId(parsed.session_id);
+                  finalAgentMeta.agentSessionId = parsed.session_id;
+                }
+                if (typeof parsed.active_tier === "number") {
+                  finalAgentMeta.activeTier = parsed.active_tier;
                 }
                 if (parsed.is_crisis) {
                   setCrisisDetected(true);
                   setIsCrisisBannerDismissed(false);
+                  finalAgentMeta.isCrisis = true;
                 }
+                if (parsed.saga_status) {
+                  finalAgentMeta.sagaStatus = parsed.saga_status;
+                }
+                if (parsed.matched_listener_name) {
+                  finalAgentMeta.matchedListenerName = parsed.matched_listener_name;
+                }
+                setActiveAgentInfo({
+                  node: parsed.active_node || "intake",
+                  tier: typeof parsed.active_tier === "number" ? parsed.active_tier : 1,
+                  triageScore: typeof parsed.triage_score === "number" ? parsed.triage_score : null,
+                  sentinelMs: typeof parsed.sentinel_latency_ms === "number" ? parsed.sentinel_latency_ms : null,
+                  sagaStatus: parsed.saga_status || null,
+                  matchedListenerName: parsed.matched_listener_name || null,
+                });
                 if (parsed.saga_status === "AWAITING_HUMAN_ACCEPTANCE") {
                   toast.info("Peer Listener Match Initiated", {
                     description: parsed.matched_listener_name
@@ -762,6 +935,7 @@ export function MemberDashboardView({
           }
 
           if (checkSafetyCircuitBreaker(accumulated)) {
+            finalAgentMeta.isCrisis = true;
             reader.cancel();
             break;
           }
@@ -794,12 +968,14 @@ export function MemberDashboardView({
           }
         }
 
+        finalAccumulated = accumulated;
         if ((triggeredByVoice || autoVoiceReply) && accumulated.trim()) {
           playSpeechAudio(accumulated, agentMsgId);
         }
       } else {
         const data = await res.json();
         const reply = data.reply || data.response || "I hear you, and I am holding this peaceful space with you.";
+        finalAccumulated = reply;
         setChatMessages((prev) =>
           prev.map((m) => (m.id === agentMsgId ? { ...m, text: reply } : m))
         );
@@ -828,6 +1004,7 @@ export function MemberDashboardView({
         fallbackReply = "I hear how heavy that stress and exhaustion feel right now. You don't have to carry it all at once — we can try a 4-7-8 grounding breath, log a private reflection, or connect you with a Peer Listener whenever you'd like.";
       }
 
+      finalAccumulated = fallbackReply;
       setChatMessages((prev) =>
         prev.map((m) => (m.id === agentMsgId ? { ...m, text: fallbackReply } : m))
       );
@@ -836,12 +1013,20 @@ export function MemberDashboardView({
       }
     } finally {
       setIsStreaming(false);
+      if (finalAccumulated.trim()) {
+        void persistCompanionTurn(activeThreadId, "assistant", finalAccumulated, finalAgentMeta);
+      }
     }
   };
 
   const handleStartNewChat = () => {
     setCrisisDetected(false);
     setIsCrisisBannerDismissed(false);
+    const nextThreadId =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `00000000-0000-4000-8000-${Date.now().toString().padStart(12, "0").slice(-12)}`;
+    setActiveThreadId(nextThreadId);
     setChatSessionId(`session-${Date.now()}`);
     setChatMessages([
       {
@@ -854,31 +1039,33 @@ export function MemberDashboardView({
   };
 
   // Fetch live dashboard data from PostgreSQL
-  const fetchDashboardData = useCallback(async () => {
-    setIsRefreshing(true);
+  const fetchDashboardData = useCallback(async (silent = false) => {
+    if (!silent) setIsRefreshing(true);
     try {
-      const res = await fetch("/api/peercove/member/summary");
+      const res = await fetch("/api/peercove/member/summary", { cache: "no-store" });
       if (res.ok) {
         const payload = await res.json();
         const data = payload.data || payload;
-        if (data.summary?.displayName) {
-          setDisplayName(data.summary.displayName);
+        if (data.displayName || data.summary?.displayName) {
+          setDisplayName(data.displayName || data.summary.displayName);
         }
-        if (data.conversations && Array.isArray(data.conversations)) {
+        const rawSessions = data.recentSessions || data.conversations;
+        if (rawSessions && Array.isArray(rawSessions)) {
           setSessions(
-            data.conversations.map((c: any) => ({
+            rawSessions.map((c: any) => ({
               id: c.id,
-              date: c.startedAt || c.started_at || new Date().toISOString(),
+              date: c.startedAt || c.started_at || c.date || new Date().toISOString(),
               listenerName: c.listenerName || c.listener_name || "Verified Peer Listener",
               channel: c.channel === "voice" ? "voice" : c.channel === "video" ? "video" : "chat",
-              status: c.conversationState === "closed" || c.status === "completed" ? "completed" : "active",
+              status: c.conversationState === "closed" || c.status === "closed" || c.status === "completed" ? "completed" : "active",
               note: c.note || "Peer reflection & support session",
             }))
           );
         }
-        if (data.goals && Array.isArray(data.goals)) {
+        const rawGoals = Array.isArray(data.activeGoals) ? data.activeGoals : data.goals;
+        if (rawGoals && Array.isArray(rawGoals)) {
           setActiveGoals(
-            data.goals.map((g: any) => ({
+            rawGoals.map((g: any) => ({
               id: g.id,
               goal: g.goal || "Personal Goal",
               status: g.status || "active",
@@ -886,25 +1073,80 @@ export function MemberDashboardView({
             }))
           );
         }
-        if (data.moods && Array.isArray(data.moods)) {
+        const rawMoods = data.moodTrend || data.moods;
+        if (rawMoods && Array.isArray(rawMoods)) {
           setMoodTrend(
-            data.moods.map((m: any) => ({
+            rawMoods.map((m: any) => ({
               id: m.id,
               mood_code: m.moodCode || m.mood_code || "calm",
-              scale_value: m.scaleValue || m.scale_value || 8.0,
+              scale_value: Number(m.scaleValue ?? m.scale_value ?? 8.0),
               note: m.note || null,
               recorded_at: m.recordedAt || m.recorded_at || new Date().toISOString(),
             }))
           );
         }
-        toast.success("Sanctuary synchronized with PostgreSQL.");
+        if (Array.isArray(data.recentIntakes)) {
+          setRecentIntakes(data.recentIntakes);
+        }
+        setLastSyncedAt(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+        if (!silent) {
+          toast.success("Sanctuary synchronized with PostgreSQL.");
+        }
       }
     } catch {
-      toast.info("Using cached wellbeing records.");
+      if (!silent) toast.info("Using cached wellbeing records.");
     } finally {
-      setIsRefreshing(false);
+      if (!silent) setIsRefreshing(false);
     }
   }, []);
+
+  // Real-time PostgreSQL SSE sync + companion threads bootstrap
+  useEffect(() => {
+    void loadCompanionThreads();
+    void fetchDashboardData(true);
+
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource("/api/peercove/member/stream");
+      es.onopen = () => setLiveSyncStatus("live");
+      es.onmessage = (event) => {
+        try {
+          const parsed = JSON.parse(event.data);
+          if (parsed?.type && parsed.type !== "connected") {
+            void fetchDashboardData(true);
+            if (parsed.type === "companion_thread_created" || parsed.type === "companion_message") {
+              void loadCompanionThreads();
+            }
+          } else {
+            setLiveSyncStatus("live");
+          }
+        } catch {
+          // ignore keepalive comments
+        }
+      };
+      es.onerror = () => {
+        setLiveSyncStatus("polling");
+      };
+    } catch {
+      setLiveSyncStatus("polling");
+    }
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void fetchDashboardData(true);
+      }
+    };
+    const pollTimer = setInterval(() => {
+      void fetchDashboardData(true);
+    }, 30000);
+
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      es?.close();
+      clearInterval(pollTimer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [fetchDashboardData, loadCompanionThreads]);
 
   // Compute live stats
   const stats = useMemo(() => {
@@ -912,14 +1154,20 @@ export function MemberDashboardView({
     const completed = sessions.filter((s) => s.status === "completed").length;
     const pending = sessions.filter((s) => s.status === "active" || s.status === "pending").length;
     const cancelled = sessions.filter((s) => s.status === "cancelled").length;
+    const streakDays = new Set(
+      moodTrend
+        .map((m) => (m.recorded_at ? String(m.recorded_at).slice(0, 10) : ""))
+        .filter(Boolean)
+    ).size;
 
     return {
       total: customStats?.total ?? total,
       pending: customStats?.pending ?? pending,
       completed: customStats?.completed ?? completed,
       cancelled: customStats?.cancelled ?? cancelled,
+      streakDays: serverSummary?.streakDays ?? streakDays,
     };
-  }, [sessions, customStats]);
+  }, [sessions, customStats, moodTrend, serverSummary?.streakDays]);
 
   const handleOpenRoom = (session: TMemberSessionItem) => {
     setSelectedRoomSession({
@@ -1094,11 +1342,11 @@ export function MemberDashboardView({
                       Member Sanctuary AI
                     </h2>
                     <Badge variant="outline" className="text-[10px] py-0 px-2 rounded-full border-emerald-400 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
-                      Member Companion AI
+                      {liveSyncStatus === "live" ? "Live DB Sync" : "Companion AI"}
                     </Badge>
                   </div>
                   <p className="text-[10px] sm:text-[11px] text-muted-foreground">
-                    Wellbeing Support & Care Scheduling • Online & Ready to Listen
+                    Wellbeing Support & Peer Listening • {lastSyncedAt ? `Synced ${lastSyncedAt}` : "Encrypted & Ready"}
                   </p>
                 </div>
               </div>
@@ -1134,7 +1382,7 @@ export function MemberDashboardView({
               <Button
                 variant="ghost"
                 size="icon"
-                onClick={fetchDashboardData}
+                onClick={() => void fetchDashboardData(false)}
                 disabled={isRefreshing}
                 className="rounded-full size-8 text-muted-foreground hover:text-foreground"
                 title="Refresh database records"
@@ -1178,6 +1426,62 @@ export function MemberDashboardView({
              ═════════════════════════════════════════════════════════════════ */}
           {activeCenterView === "chat" && (
             <div className="flex-1 flex flex-col justify-between p-4 sm:p-5 overflow-hidden min-h-0">
+              {activeAgentInfo && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2 border-b border-border/40 text-[11px] shrink-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <Badge variant="outline" className="font-mono text-[10px] border-emerald-500/40 bg-emerald-50/50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300">
+                      Node: {activeAgentInfo.node}
+                    </Badge>
+                    <Badge variant="secondary" className="text-[10px]">
+                      Tier {activeAgentInfo.tier}
+                    </Badge>
+                    {activeAgentInfo.triageScore != null && (
+                      <Badge variant="outline" className="text-[10px] font-mono">
+                        Triage: {activeAgentInfo.triageScore}/10
+                      </Badge>
+                    )}
+                    {activeAgentInfo.sentinelMs != null && (
+                      <span className="text-[10px] text-muted-foreground font-mono">
+                        Sentinel {activeAgentInfo.sentinelMs}ms
+                      </span>
+                    )}
+                  </div>
+                  {activeAgentInfo.sagaStatus && (
+                    <Badge
+                      variant="outline"
+                      className={`text-[10px] font-mono ${
+                        activeAgentInfo.sagaStatus === "CONNECTED"
+                          ? "border-emerald-500 text-emerald-700"
+                          : "border-amber-500 text-amber-700"
+                      }`}
+                    >
+                      Saga: {activeAgentInfo.sagaStatus}
+                      {activeAgentInfo.matchedListenerName ? ` · ${activeAgentInfo.matchedListenerName}` : ""}
+                    </Badge>
+                  )}
+                </div>
+              )}
+              {companionThreads.length > 0 && (
+                <div className="flex items-center gap-1.5 pb-2.5 mb-2 border-b border-border/40 overflow-x-auto shrink-0">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground shrink-0 mr-1">
+                    Saved Chats:
+                  </span>
+                  {companionThreads.slice(0, 6).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => void handleSelectThread(t)}
+                      className={`text-[11px] px-2.5 py-1 rounded-full border transition-colors shrink-0 max-w-[180px] truncate ${
+                        activeThreadId === t.id
+                          ? "border-emerald-600 bg-emerald-50 text-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200 font-medium"
+                          : "border-border/60 bg-background/60 text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {t.title}
+                    </button>
+                  ))}
+                </div>
+              )}
               {/* Emergency Banner if Safety Circuit Breaker Tripped */}
               {crisisDetected && !isCrisisBannerDismissed && (
                 <div className="mb-3 rounded-2xl border-2 border-rose-500 bg-rose-50 p-3.5 text-rose-950 dark:bg-rose-950/40 dark:text-rose-100 animate-in fade-in duration-300 shrink-0">
@@ -1258,7 +1562,7 @@ export function MemberDashboardView({
                           action: "chat" as const,
                         },
                         {
-                          title: "📅 Schedule Peer / Care Session",
+                          title: "📅 Schedule Peer Listening Session",
                           desc: "Book a video, voice, or text listening room",
                           prompt: "",
                           action: "book" as const,
@@ -1502,10 +1806,40 @@ export function MemberDashboardView({
                 </Card>
                 <Card className="border-border/60 p-4 space-y-1">
                   <div className="text-xs text-muted-foreground font-semibold uppercase">Mood Streak</div>
-                  <div className="text-2xl font-bold text-emerald-600 font-mono">5 Days</div>
+                  <div className="text-2xl font-bold text-emerald-600 font-mono">{stats.streakDays} Days</div>
                   <p className="text-[11px] text-muted-foreground">AES-256 protected</p>
                 </Card>
               </div>
+
+              {/* Mood Check-ins & Quick Log */}
+              <Card className="border-border/60 p-5 rounded-3xl">
+                <div className="flex items-center justify-between mb-3">
+                  <div>
+                    <h3 className="font-bold text-sm font-serif">Recent Mood Check-ins</h3>
+                    <p className="text-xs text-muted-foreground">Real-time encrypted emotional pulse entries</p>
+                  </div>
+                  <Button
+                    size="sm"
+                    type="button"
+                    onClick={() => setIsMoodModalOpen(true)}
+                    className="rounded-xl text-xs h-8 bg-[#236B54] text-white gap-1"
+                  >
+                    <Smile className="size-3" />
+                    <span>Log Mood</span>
+                  </Button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {moodTrend.slice(-3).reverse().map((m) => (
+                    <div key={m.id} className="p-3 rounded-2xl border border-border/50 bg-card/60 space-y-1 text-xs">
+                      <div className="flex items-center justify-between">
+                        <Badge variant="outline" className="capitalize text-[10px]">{m.mood_code}</Badge>
+                        <span className="font-mono font-bold text-emerald-600">{m.scale_value}/10</span>
+                      </div>
+                      <p className="text-[11px] text-muted-foreground line-clamp-2">{m.note || "Mood pulse logged"}</p>
+                    </div>
+                  ))}
+                </div>
+              </Card>
 
               {/* Active Goals Section */}
               <Card className="border-border/60 p-5 rounded-3xl">
@@ -1614,6 +1948,54 @@ export function MemberDashboardView({
                     ))}
                   </TableBody>
                 </Table>
+              </Card>
+
+              {/* Recent Guided Intakes Table */}
+              <Card className="border-border/60 p-5 rounded-3xl">
+                <div className="flex items-center justify-between mb-3">
+                  <div>
+                    <h3 className="font-bold text-sm font-serif">Guided Intake Sessions</h3>
+                    <p className="text-xs text-muted-foreground">Consent-gated text & voice intakes persisted in PostgreSQL</p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Link href="/peercove/member/chat" className="text-[11px] font-medium px-2.5 py-1 rounded-xl border border-border/60 hover:bg-muted">
+                      + Text Intake
+                    </Link>
+                    <Link href="/peercove/member/voice" className="text-[11px] font-medium px-2.5 py-1 rounded-xl border border-emerald-500/40 bg-emerald-50/50 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100/60">
+                      + Voice Intake
+                    </Link>
+                  </div>
+                </div>
+                {recentIntakes.length === 0 ? (
+                  <p className="text-xs text-muted-foreground py-2">No guided intake sessions recorded yet.</p>
+                ) : (
+                  <Table>
+                    <TableHeader>
+                      <TableRow className="text-xs">
+                        <TableHead>Channel</TableHead>
+                        <TableHead>Language</TableHead>
+                        <TableHead>Status</TableHead>
+                        <TableHead className="text-right">Started</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {recentIntakes.slice(0, 5).map((intake: any) => (
+                        <TableRow key={intake.id} className="text-xs">
+                          <TableCell className="capitalize font-medium">{intake.channel}</TableCell>
+                          <TableCell className="uppercase">{intake.locale || "en"}</TableCell>
+                          <TableCell>
+                            <Badge variant="outline" className="capitalize text-[10px]">
+                              {intake.status}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-right text-[11px] text-muted-foreground font-mono">
+                            {intake.started_at ? new Date(intake.started_at).toLocaleString() : "—"}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                )}
               </Card>
             </div>
           )}

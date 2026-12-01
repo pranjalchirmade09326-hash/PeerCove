@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Text, DateTime, ForeignKey, Numeric, Date, LargeBinary
+from sqlalchemy import Column, String, Text, DateTime, ForeignKey, Numeric, Date, LargeBinary, Integer, Boolean, JSON
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 from datetime import datetime, date
@@ -79,4 +79,73 @@ class WellbeingReflection(Base):
     body_ciphertext = Column(LargeBinary, nullable=False)
     key_version = Column(Text, nullable=False)
     completed_at = Column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+
+
+class CompanionThread(Base):
+    __tablename__ = "companion_threads"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    member_id = Column(Text, ForeignKey("app_principals.user_id"), nullable=False)
+    title = Column(Text, default="Sanctuary Reflection", nullable=False)
+    agent_session_id = Column(Text, nullable=True)
+    active_tier = Column(Integer, default=1, nullable=False)
+    is_crisis = Column(Boolean, default=False, nullable=False)
+    last_message_at = Column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    messages = relationship("CompanionMessage", back_populates="thread", cascade="all, delete-orphan")
+
+
+class CompanionMessage(Base):
+    __tablename__ = "companion_messages"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    thread_id = Column(UUID(as_uuid=True), ForeignKey("companion_threads.id", ondelete="CASCADE"), nullable=False)
+    member_id = Column(Text, ForeignKey("app_principals.user_id"), nullable=False)
+    role = Column(Text, nullable=False)  # "user" | "assistant"
+    content_ciphertext = Column(LargeBinary, nullable=False)
+    key_version = Column(Text, nullable=False)
+    active_tier = Column(Integer, default=1, nullable=False)
+    is_crisis = Column(Boolean, default=False, nullable=False)
+    saga_status = Column(Text, nullable=True)
+    matched_listener_name = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+
+    thread = relationship("CompanionThread", back_populates="messages")
+
+
+class AgentExecution(Base):
+    __tablename__ = "agent_executions"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    session_id = Column(Text, nullable=False, index=True)
+    member_id = Column(Text, nullable=False, index=True)
+    active_node = Column(Text, default="intake", nullable=False)
+    active_tier = Column(Integer, default=1, nullable=False)
+    triage_score = Column(Integer, nullable=True)
+    is_crisis = Column(Boolean, default=False, nullable=False)
+    safety_case_id = Column(Text, nullable=True)
+    sentinel_latency_ms = Column(Numeric(8, 3), nullable=True)
+    match_request_id = Column(Text, nullable=True)
+    matched_listener_name = Column(Text, nullable=True)
+    saga_status = Column(Text, nullable=True)
+    source_channel = Column(Text, default="intake_sse", nullable=False)
+    created_at = Column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class McpToolInvocation(Base):
+    __tablename__ = "mcp_tool_invocations"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tool_name = Column(Text, nullable=False, index=True)
+    suite = Column(Text, nullable=False)
+    actor_id = Column(Text, default="agent-service", nullable=False)
+    member_id = Column(Text, nullable=True, index=True)
+    status = Column(Text, default="ok", nullable=False)
+    arguments_json = Column(JSON, default=dict, nullable=False)
+    result_json = Column(JSON, default=dict, nullable=False)
+    latency_ms = Column(Numeric(8, 3), nullable=True)
     created_at = Column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)

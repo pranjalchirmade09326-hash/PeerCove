@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   Dialog,
   DialogContent,
@@ -166,6 +166,7 @@ export function BookSessionModal({
 
   const [activeTab, setActiveTab] = useState<"instant" | "scheduled">("instant");
   const [meetingType, setMeetingType] = useState<"virtual" | "in_person">("virtual");
+  const [listeners, setListeners] = useState(AVAILABLE_LISTENERS);
   const [selectedListener, setSelectedListener] = useState(AVAILABLE_LISTENERS[0]);
   const [selectedTopic, setSelectedTopic] = useState<SupportTopic>("stress");
   const [selectedDate, setSelectedDate] = useState("May 11th");
@@ -175,6 +176,47 @@ export function BookSessionModal({
   const [topic, setTopic] = useState("Feeling overwhelmed with work deadlines and somatic tension.");
   const [consentShareIntake, setConsentShareIntake] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Fetch live Peer Listeners from PostgreSQL via /api/peercove/member/listeners
+  useEffect(() => {
+    if (!isModalOpen) return;
+    let active = true;
+    fetch("/api/peercove/member/listeners")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !Array.isArray(data?.listeners) || data.listeners.length === 0) return;
+        const mapped = data.listeners.map((l: Record<string, unknown>, idx: number) => {
+          const name = String(l.display_name || l.name || `Peer Listener ${idx + 1}`);
+          const initials = name
+            .split(" ")
+            .map((p) => p[0])
+            .join("")
+            .slice(0, 2)
+            .toUpperCase();
+          const langs = Array.isArray(l.languages)
+            ? l.languages.map((x) => String(x).toLowerCase().slice(0, 2))
+            : ["en"];
+          const spec = Array.isArray(l.specialties) && l.specialties.length > 0
+            ? l.specialties.join(" • ")
+            : String(l.bio || "Active Listening & Grounding");
+          return {
+            id: String(l.id || l.user_id || `l-${idx}`),
+            name,
+            role: l.active_now === false ? "Verified Peer Listener (Busy)" : "Verified Peer Listener",
+            specialty: spec,
+            rating: `${Number(l.rating || 4.9).toFixed(1)} ★`,
+            avatar: initials || "PL",
+            languages: langs.length > 0 ? langs : ["en"],
+          };
+        });
+        setListeners(mapped);
+        setSelectedListener((prev) => mapped.find((m: typeof mapped[number]) => m.id === prev.id) || mapped[0]);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isModalOpen]);
 
   // Toggle language selection
   const toggleLanguage = (code: string) => {
@@ -573,7 +615,7 @@ export function BookSessionModal({
                         )}
                       </div>
                       <p className="text-[11px] text-muted-foreground mt-0.5">
-                        Telehealth call with live AI decision support.
+                        Encrypted live audio/video/text peer listening room.
                       </p>
                     </div>
                   </button>
@@ -592,26 +634,26 @@ export function BookSessionModal({
                     </div>
                     <div>
                       <div className="font-semibold text-xs text-foreground flex items-center gap-1.5">
-                        In-Person Clinic
+                        Community Listening Lounge
                         {meetingType === "in_person" && (
                           <CheckCircle2 className="size-3.5 text-emerald-600" />
                         )}
                       </div>
                       <p className="text-[11px] text-muted-foreground mt-0.5">
-                        Physical clinic visit with ambient audio capture.
+                        Hosted community check-in with a verified peer volunteer.
                       </p>
                     </div>
                   </button>
                 </div>
               </div>
 
-              {/* Doctor Selection */}
+              {/* Verified Peer Listener Selection */}
               <div className="space-y-2">
                 <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  Practitioner / Doctor
+                  Verified Peer Listener
                 </Label>
                 <div className="grid gap-2">
-                  {AVAILABLE_LISTENERS.map((l) => {
+                  {listeners.map((l) => {
                     const isSelected = selectedListener.id === l.id;
                     return (
                       <div

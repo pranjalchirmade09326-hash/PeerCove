@@ -4,7 +4,7 @@ from sqlalchemy import select, func, desc
 from app.core.database import get_db
 from app.core.security import decrypt_content
 from app.models.member import AppPrincipal, MemberProfile
-from app.models.wellbeing import MoodEntry, WellbeingGoal
+from app.models.wellbeing import MoodEntry, WellbeingGoal, CompanionThread
 from app.models.intake import IntakeSession
 from app.models.peer import PeerConversation, ListenerProfile, ListenerMatch
 from app.models.operations import (
@@ -90,17 +90,28 @@ class DashboardService(BaseService):
         ]
 
         intake_q = await self.db.execute(
-            select(IntakeSession).where(IntakeSession.member_id == user_id).order_by(desc(IntakeSession.started_at)).limit(1)
+            select(IntakeSession).where(IntakeSession.member_id == user_id).order_by(desc(IntakeSession.started_at)).limit(5)
         )
-        latest_intake = intake_q.scalar_one_or_none()
+        recent_intake_rows = intake_q.scalars().all()
+        latest_intake = recent_intake_rows[0] if recent_intake_rows else None
         latest_intake_status = latest_intake.status if latest_intake else None
+
+        threads_q = await self.db.execute(
+            select(func.count(CompanionThread.id)).where(CompanionThread.member_id == user_id)
+        )
+        companion_threads_count = threads_q.scalar() or 0
+
+        distinct_days = {m.recorded_at.date() for m in moods if m.recorded_at}
+        streak_days = len(distinct_days)
 
         return {
             "userId": user_id,
             "displayName": display_name,
             "checkinsThisWeek": len(moods),
+            "streakDays": streak_days,
             "savedReflections": completed_sessions,
-            "activeGoals": len(goals),
+            "activeGoalsCount": len(goals),
+            "companionThreadsCount": companion_threads_count,
             "openSupportRequests": pending_sessions,
             "openConversations": pending_sessions,
             "queuedNotifications": 0,
@@ -113,6 +124,17 @@ class DashboardService(BaseService):
             },
             "moodTrend": mood_trend,
             "recentSessions": recent_sessions,
+            "recentIntakes": [
+                {
+                    "id": str(i.id),
+                    "channel": i.channel,
+                    "status": i.status,
+                    "locale": i.locale,
+                    "started_at": i.started_at.isoformat(),
+                    "completed_at": i.completed_at.isoformat() if i.completed_at else None,
+                }
+                for i in recent_intake_rows
+            ],
             "activeGoals": active_goals,
             "latestIntakeStatus": latest_intake_status
         }
@@ -156,6 +178,17 @@ class DashboardService(BaseService):
             total_training = len(t_records)
             passed_training = sum(1 for t in t_records if t.completion_state == "passed")
 
+        cooldown_remaining = 0
+        cooldown_until_iso = None
+        if profile and getattr(profile, "cooldown_until", None):
+            now = datetime.now(timezone.utc)
+            cu = profile.cooldown_until
+            if cu.tzinfo is None:
+                cu = cu.replace(tzinfo=timezone.utc)
+            if cu > now:
+                cooldown_remaining = int((cu - now).total_seconds())
+                cooldown_until_iso = cu.isoformat()
+
         return {
             "applicationState": app_state,
             "eligibilityState": elig_state,
@@ -164,6 +197,12 @@ class DashboardService(BaseService):
             "openOffers": open_offers,
             "passedTraining": passed_training,
             "trainingRecords": total_training,
+            "active_now": bool(profile.active_now) if profile else True,
+            "isOnline": bool(profile.active_now) if profile else True,
+            "empathyRating": round(float(profile.rating), 2) if profile and profile.rating is not None else 5.0,
+            "inCooldown": cooldown_remaining > 0,
+            "cooldownRemainingSeconds": cooldown_remaining,
+            "cooldownUntil": cooldown_until_iso,
             "availableHoursThisWeek": 14.5,
             "scheduledFollowups": 1,
         }

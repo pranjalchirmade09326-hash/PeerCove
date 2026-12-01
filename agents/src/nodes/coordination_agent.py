@@ -1,30 +1,38 @@
 """
-Care Coordination Agent Node.
+Peer Session Coordination Agent Node.
 
-Assists members with session scheduling options, non-clinical care navigation,
-and connecting with verified peer listeners or scheduled support sessions.
+Assists members with Peer Listener session scheduling options (Video, Voice, or Text
+Listening Room) while enforcing strict non-clinical boundaries (no doctors or therapists).
 """
 from src.state import MindSpaceAgentState
 from src.nodes.llm_client import call_llm_with_fallback
+from src.tools.mcp_client import MindSpaceMCPClient
 from src.observability.tracer import trace_agent_execution
 
 
 @trace_agent_execution("coordination")
 def coordination_node(state: MindSpaceAgentState) -> dict:
-    """Provides structured care coordination and scheduling guidance."""
+    """Provides structured Peer Listener session scheduling guidance."""
     messages = state.get("messages", [])
+    MindSpaceMCPClient(timeout_seconds=0.8, max_retries=0).call_core_mcp_sync(
+        "query_provider_availability",
+        {"channel": "video"},
+        auth_token=state.get("auth_token"),
+    )
     system_prompt = (
-        "You are PeerCove's Care Coordination Agent. Help the member understand their "
-        "scheduling options (Video, Voice, or Text Peer Listening Room) in 2-3 clear, "
-        "supportive sentences. Never diagnose or prescribe; invite them to use the "
-        "'Schedule Session' button to pick a time that works for them."
+        "You are PeerCove's Peer Session Coordination Agent. Reply in the exact same language "
+        "and script as the member (any language supported). PeerCove is strictly a non-clinical "
+        "peer support platform — we do NOT have doctors, therapists, or clinical appointments, "
+        "only trained, verified Peer Listeners. Explain their Peer Listening Room scheduling "
+        "options (Video, Voice, or Text) in 2-3 warm, clear sentences, and invite them to click "
+        "the 'Schedule Session' button to pick a Peer Listener and time slot."
     )
     reply_text = call_llm_with_fallback(
         system_prompt, messages, agent_name="coordination"
     )
 
     return {
-        "active_tier": 3,
+        "active_tier": 2,
         "next_node": "END",
         "messages": [{"role": "assistant", "content": reply_text}],
     }

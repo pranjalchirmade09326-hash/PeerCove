@@ -99,7 +99,7 @@ const DEFAULT_CASES: SafetyCaseItem[] = [
     memberPseudonym: "Member M-063",
     trigger: "Crisis keyword detected in reflection",
     priority: "high",
-    assignedResponder: "Dr. Alok Verma",
+    assignedResponder: "Alok Verma (Safety Lead)",
     time: "Nov 8, 2:30 PM",
     state: "handed_off",
   },
@@ -170,27 +170,47 @@ export function SafetyOperationsDashboardView() {
 
   useEffect(() => {
     let mounted = true;
-    fetch("/api/peercove/safety/cases")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!mounted || !Array.isArray(data) || data.length === 0) return;
-        setCases((prev) => {
-          const apiCases = data.map((c: any) => ({
-            id: c.id,
-            code: typeof c.id === "string" ? c.id.slice(0, 6).toUpperCase() : "CASE",
-            memberPseudonym: `Member M-${typeof c.memberId === "string" ? c.memberId.slice(-3) : "101"}`,
-            trigger: c.triggerSummary || c.triggerSource || "Elevated distress indicators",
-            priority: (c.riskLevel || c.priorityCode || "medium").toLowerCase() as any,
-            assignedResponder: c.escalatedTo || "Safety Ops Specialist",
-            time: new Date(c.createdAt || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-            state: (c.caseState || "assigned") as any,
-          }));
-          return [...apiCases, ...prev.filter((p) => !apiCases.some((a: any) => a.id === p.id))];
-        });
-      })
-      .catch(() => {});
+    const loadCases = () => {
+      fetch("/api/peercove/safety/cases", { cache: "no-store" })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (!mounted || !Array.isArray(data) || data.length === 0) return;
+          setCases((prev) => {
+            const apiCases = data.map((c: any) => ({
+              id: c.id,
+              code: typeof c.id === "string" ? c.id.slice(0, 6).toUpperCase() : "CASE",
+              memberPseudonym: `Member M-${typeof c.memberId === "string" ? c.memberId.slice(-3) : "101"}`,
+              trigger: c.triggerSummary || c.triggerSource || "Elevated distress indicators",
+              priority: (c.riskLevel || c.priorityCode || "medium").toLowerCase() as any,
+              assignedResponder: c.escalatedTo || "Safety Ops Specialist",
+              time: new Date(c.createdAt || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+              state: (c.caseState || "assigned") as any,
+            }));
+            return [...apiCases, ...prev.filter((p) => !apiCases.some((a: any) => a.id === p.id))];
+          });
+        })
+        .catch(() => {});
+    };
+    loadCases();
+
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource("/api/peercove/orchestration/stream");
+      es.onmessage = (evt) => {
+        try {
+          const parsed = JSON.parse(evt.data);
+          if (parsed?.type === "safety_case_created") {
+            loadCases();
+          }
+        } catch {}
+      };
+    } catch {}
+
+    const timer = setInterval(loadCases, 20000);
     return () => {
       mounted = false;
+      es?.close();
+      clearInterval(timer);
     };
   }, []);
 
@@ -509,7 +529,7 @@ export function SafetyOperationsDashboardView() {
       {/* ── 6. Encryption Note ── */}
       <div className="text-xs text-muted-foreground flex items-center justify-between border-t border-border/40 pt-4">
         <span>AES-256-GCM Encrypted Case Logs · Free-text notes stored separately from conversation streams</span>
-        <span className="text-amber-700 dark:text-amber-400 font-medium">PeerCove Clinical Safety Engine v1.0</span>
+        <span className="text-amber-700 dark:text-amber-400 font-medium">PeerCove Safety Operations Engine v1.0</span>
       </div>
     </div>
   );

@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends
 from app.core.security import get_current_user_id
-from app.schemas.intake import IntakeCreate, IntakeResponseCreate
+from app.schemas.intake import IntakeCreate, IntakeUpdate, IntakeResponseCreate
 from app.services.intake_service import IntakeService, get_intake_service
 
 router = APIRouter(prefix="/api/v1/intakes", tags=["Intakes"])
@@ -8,10 +8,11 @@ router = APIRouter(prefix="/api/v1/intakes", tags=["Intakes"])
 
 @router.get("")
 async def list_intakes(
+    limit: int = 20,
     user_id: str = Depends(get_current_user_id),
     service: IntakeService = Depends(get_intake_service),
 ):
-    return await service.list_intakes(user_id)
+    return await service.list_intakes(user_id, limit=limit)
 
 
 @router.post("")
@@ -22,6 +23,16 @@ async def create_intake(
     service: IntakeService = Depends(get_intake_service),
 ):
     return await service.create_intake(user_id, payload)
+
+
+@router.patch("/{intake_id}")
+async def update_intake(
+    intake_id: str,
+    payload: IntakeUpdate,
+    user_id: str = Depends(get_current_user_id),
+    service: IntakeService = Depends(get_intake_service),
+):
+    return await service.update_intake(intake_id, user_id, payload)
 
 
 @router.post("/responses")

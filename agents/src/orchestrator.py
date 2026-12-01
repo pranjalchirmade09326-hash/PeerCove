@@ -68,15 +68,28 @@ def route_next_node(state: MindSpaceAgentState) -> str:
             last_user_text = str(m.get("content", "")).lower()
             break
 
-    # 2. Stepped-care triage routing across all specialized subagents
+    # 2. Stepped-care triage routing across all specialized subagents (English + Hinglish)
     if any(
         k in last_user_text
-        for k in ["talk to human", "peer listener", "real person", "call someone", "volunteer"]
+        for k in [
+            "talk to human",
+            "peer listener",
+            "real person",
+            "call someone",
+            "volunteer",
+            "kisise baat",
+            "kisi se baat",
+            "baat karni",
+            "insan se",
+            "human se",
+            "listener se",
+            "connect me to someone",
+        ]
     ):
         return "peer_matcher"
     elif any(
         k in last_user_text
-        for k in ["schedule", "book", "appointment", "therapist", "doctor", "slot"]
+        for k in ["schedule", "book", "appointment", "therapist", "doctor", "slot", "session book"]
     ):
         return "coordination"
     elif any(
@@ -91,7 +104,23 @@ def route_next_node(state: MindSpaceAgentState) -> str:
         return "pathway"
     elif any(
         k in last_user_text
-        for k in ["breathe", "grounding", "journal", "reflection", "calm", "anxious", "overwhelm"]
+        for k in [
+            "breathe",
+            "grounding",
+            "journal",
+            "reflection",
+            "calm",
+            "anxious",
+            "overwhelm",
+            "stress",
+            "tension",
+            "exam",
+            "nervous",
+            "ghabrahat",
+            "bechaini",
+            "akela",
+            "lonely",
+        ]
     ):
         return "companion"
     else:

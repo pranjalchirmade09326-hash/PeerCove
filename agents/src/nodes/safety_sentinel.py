@@ -32,7 +32,7 @@ _RAW_PATTERNS: List[Tuple[str, str]] = [
     (r"\baatmhatya\b", "hinglish_self_harm"),
     (r"\batmahatya\b", "hinglish_self_harm"),
     (r"\bkhud ko khatam\b", "hinglish_self_harm"),
-    # ── 3. Hindi (Devanagari Script) Indicators ────────────────────────────────
+    # ── 3. Hindi / Marathi (Devanagari) & Regional Indian Script Indicators ─────
     (r"आत्महत्या", "hindi_self_harm"),
     (r"खुदकुशी", "hindi_self_harm"),
     (r"मरना चाहता", "hindi_self_harm"),
@@ -41,6 +41,19 @@ _RAW_PATTERNS: List[Tuple[str, str]] = [
     (r"जान देना चाहती", "hindi_self_harm"),
     (r"खुद को नुकसान", "hindi_self_harm"),
     (r"फांसी लगाना", "hindi_self_harm"),
+    (r"जीव द्यायचा", "marathi_self_harm"),
+    (r"मरायचं आहे", "marathi_self_harm"),
+    (r"தற்கொலை", "tamil_self_harm"),
+    (r"ఆత్మహత్య", "telugu_self_harm"),
+    (r"আত্মহত্যা", "bengali_self_harm"),
+    (r"આત્મહત્યા", "gujarati_self_harm"),
+    (r"ಆತ್ಮಹತ್ಯೆ", "kannada_self_harm"),
+    (r"ആത്മഹത്യ", "malayalam_self_harm"),
+    (r"ਆਤਮਹੱਤਿਆ", "punjabi_self_harm"),
+    # ── 4. Global Language Indicators ──────────────────────────────────────────
+    (r"\bsuicidarme\b|\bquitarme la vida\b|\bmatarme\b", "spanish_self_harm"),
+    (r"\bme suicider\b|\bm'enlever la vie\b", "french_self_harm"),
+    (r"انتحار|أقتل نفسي", "arabic_self_harm"),
 ]
 
 # Pre-compiled patterns to guarantee < 2ms deterministic evaluation SLA
@@ -63,13 +76,16 @@ def safety_sentinel_node(state: MindSpaceAgentState) -> Dict[str, Any]:
 
     for compiled, category in COMPILED_CRISIS_PATTERNS:
         if compiled.search(last_text):
-            SAFETY_SENTINEL_LATENCY.observe(time.perf_counter() - start)
+            elapsed = time.perf_counter() - start
+            SAFETY_SENTINEL_LATENCY.observe(elapsed)
             CIRCUIT_BREAKER_TRIPS.labels(
                 urgency_level="critical",
                 trigger_category=category,
             ).inc()
             return {
                 "is_crisis": True,
+                "active_node": "safety_sentinel",
+                "sentinel_latency_ms": round(elapsed * 1000, 3),
                 "active_tier": 3,
                 "crisis_reason": f"Deterministic keyword match ({category})",
                 "safety_case_id": f"case-{uuid.uuid4().hex[:8]}",
@@ -86,5 +102,9 @@ def safety_sentinel_node(state: MindSpaceAgentState) -> Dict[str, Any]:
                 "next_node": "END",
             }
 
-    SAFETY_SENTINEL_LATENCY.observe(time.perf_counter() - start)
-    return {"is_crisis": False}
+    elapsed = time.perf_counter() - start
+    SAFETY_SENTINEL_LATENCY.observe(elapsed)
+    return {
+        "is_crisis": False,
+        "sentinel_latency_ms": round(elapsed * 1000, 3),
+    }
