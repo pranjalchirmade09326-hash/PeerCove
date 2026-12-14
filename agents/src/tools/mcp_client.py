@@ -25,7 +25,7 @@ def resolve_mcp_gateway_url() -> str:
     )
 
 
-class MindSpaceMCPClient:
+class PeerCoveMCPClient:
     """Async & Sync MCP client for invoking authorized domain tools with JWT ABAC propagation."""
 
     def __init__(
@@ -158,3 +158,7 @@ class MindSpaceMCPClient:
         except Exception:
             pass
         return None
+
+
+# Backwards-compatible alias
+MindSpaceMCPClient = PeerCoveMCPClient

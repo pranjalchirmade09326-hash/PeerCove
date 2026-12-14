@@ -307,6 +307,10 @@ async def chat_endpoint(req: ChatRequest, authorization: Optional[str] = Header(
         "matched_listener": final_state.get("matched_listener_name"),
         "match_request_id": final_state.get("match_request_id"),
         "saga_status": final_state.get("saga_status"),
+        "intent": final_state.get("intent", active_node),
+        "guardrail_status": final_state.get("guardrail_status", "ok"),
+        "user_state_bus": final_state.get("user_state_bus", {}),
+        "a2ui_surface": final_state.get("a2ui_surface"),
     }
 
 logger = logging.getLogger("peercove.agents")
@@ -365,6 +369,7 @@ async def intake_stream_endpoint(req: IntakeRequest, authorization: Optional[str
         triage_score = final_state.get("triage_score")
         active_node = resolve_executed_node(initial_state, final_state)
         sentinel_latency_ms = final_state.get("sentinel_latency_ms")
+        a2ui_surface = final_state.get("a2ui_surface")
         asyncio.create_task(
             report_agent_execution(
                 session_id=sess_id,
@@ -396,6 +401,7 @@ async def intake_stream_endpoint(req: IntakeRequest, authorization: Optional[str
         triage_score = None
         active_node = "intake"
         sentinel_latency_ms = None
+        a2ui_surface = None
 
     # Commit assistant response to session memory (bounded to 200 sessions)
     history.append({"role": "assistant", "content": reply_content})
@@ -417,6 +423,13 @@ async def intake_stream_endpoint(req: IntakeRequest, authorization: Optional[str
                 yield f"data: {delta_payload}\n\n"
                 await asyncio.sleep(0.02)
 
+            if a2ui_surface:
+                surface_payload = json.dumps({
+                    "type": "a2ui_surface",
+                    "surface": a2ui_surface,
+                })
+                yield f"data: {surface_payload}\n\n"
+
             end_payload = json.dumps({
                 "type": "agent_end",
                 "session_id": sess_id,
@@ -429,6 +442,7 @@ async def intake_stream_endpoint(req: IntakeRequest, authorization: Optional[str
                 "saga_status": saga_status,
                 "match_request_id": match_request_id,
                 "matched_listener_name": matched_listener_name,
+                "a2ui_surface": a2ui_surface,
             })
             yield f"data: {end_payload}\n\n"
         except Exception as gen_err:

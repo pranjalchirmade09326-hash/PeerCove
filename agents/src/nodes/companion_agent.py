@@ -1,5 +1,6 @@
 from typing import Dict, Any
 from src.state import MindSpaceAgentState
+from src.user_context import state_bus_store
 from src.nodes.llm_client import invoke_gemini_chat
 from src.tools.mcp_client import MindSpaceMCPClient
 from src.observability.tracer import trace_agent_execution
@@ -48,10 +49,38 @@ def companion_node(state: MindSpaceAgentState) -> Dict[str, Any]:
             auth_token=state.get("auth_token"),
         )
 
+    bus = state.get("user_state_bus") or {}
+    memories = state.get("behavioral_memories") or []
+    context_notes = []
+    if bus.get("acute_stress_flag"):
+        context_notes.append(
+            "Shared State Bus: acute_stress_flag=True — prioritize gentle pacing, validation, and 4-7-8 somatic grounding."
+        )
+    if bus.get("sleep_debt_flag"):
+        context_notes.append(
+            "Shared State Bus: sleep_debt_flag=True — offer calm wind-down or rest-focused support."
+        )
+    if memories:
+        context_notes.append("Member preferences: " + "; ".join(memories[:3]))
+
+    effective_prompt = COMPANION_PROMPT
+    if context_notes:
+        effective_prompt += "\n\n[PHA Cross-Agent Context]\n" + "\n".join(context_notes)
+
+    updated_bus = bus
+    if any(k in last_user_msg.lower() for k in ("4-7-8", "breathing", "grounding")):
+        updated_bus = state_bus_store.update(
+            state.get("member_id", "anon-member"),
+            state.get("session_id", "default-session"),
+            {"preferred_grounding": "4-7-8 breathing"},
+        ).model_dump()
+
     reply = invoke_gemini_chat(
-        COMPANION_PROMPT, messages, temperature=0.7, agent_name="companion"
+        effective_prompt, messages, temperature=0.7, agent_name="companion"
     )
     return {
+        "active_node": "companion",
+        "user_state_bus": updated_bus,
         "messages": [{"role": "assistant", "content": reply}],
         "next_node": "END"
     }

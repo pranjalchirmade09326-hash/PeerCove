@@ -112,6 +112,7 @@ from app.models.peer import (
     ListenerMatch,
     PeerConversation,
     PeerMessage,
+    PeerSoapRecord,
 )
 from app.models.operations import (
     ListenerFeedback,
@@ -123,6 +124,7 @@ from app.models.operations import (
     AuditEvent,
     ListenerTrainingRecord,
 )
+from app.models.wellbeing import MoodEntry, JournalEntry, WellbeingGoal
 
 # 1. LIFESPAN MOCKING: Disable init_and_seed_db during testing to run completely offline
 @asynccontextmanager
@@ -151,6 +153,7 @@ tables_to_create = [
     ListenerMatch.__table__,
     PeerConversation.__table__,
     PeerMessage.__table__,
+    PeerSoapRecord.__table__,
     ListenerFeedback.__table__,
     ConductReport.__table__,
     SafetyCase.__table__,
@@ -159,6 +162,9 @@ tables_to_create = [
     CrisisResource.__table__,
     AuditEvent.__table__,
     ListenerTrainingRecord.__table__,
+    MoodEntry.__table__,
+    JournalEntry.__table__,
+    WellbeingGoal.__table__,
 ]
 Base.metadata.create_all(bind=test_engine, tables=tables_to_create)
 TestSessionLocal = sessionmaker(bind=test_engine, expire_on_commit=False)

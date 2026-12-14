@@ -6,6 +6,7 @@ Tier 1 (AI-Guided Self-Help) or Tier 2 (Verified Peer Listener Support & Listeni
 while reserving acute self-harm escalation for Safety Sentinel emergency helplines.
 """
 from src.state import MindSpaceAgentState
+from src.user_context import state_bus_store
 from src.nodes.llm_client import call_llm_with_fallback
 from src.tools.mcp_client import MindSpaceMCPClient
 from src.observability.tracer import trace_agent_execution
@@ -31,8 +32,9 @@ def pathway_node(state: MindSpaceAgentState) -> dict:
         tier = 1
         next_step = "companion"
 
+    bus = state.get("user_state_bus") or {}
     mcp = MindSpaceMCPClient(timeout_seconds=0.8, max_retries=0)
-    distress_level = 6 if tier == 2 else 3
+    distress_level = 7 if bus.get("acute_stress_flag") else (6 if tier == 2 else 3)
     triage_res = mcp.call_core_mcp_sync(
         "calculate_triage_score",
         {
@@ -63,9 +65,17 @@ def pathway_node(state: MindSpaceAgentState) -> dict:
         system_prompt, messages, agent_name="pathway"
     )
 
+    updated_bus = state_bus_store.update(
+        state.get("member_id", "anon-member"),
+        state.get("session_id", "default-session"),
+        {"active_tier": tier, "distress_level": distress_level},
+    )
+
     return {
+        "active_node": "pathway",
         "active_tier": tier,
         "triage_score": computed_score,
+        "user_state_bus": updated_bus.model_dump(),
         "next_node": next_step,
         "messages": [{"role": "assistant", "content": reply_text}],
     }

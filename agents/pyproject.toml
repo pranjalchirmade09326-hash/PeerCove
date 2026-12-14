@@ -1,7 +1,7 @@
 [project]
-name = "mindspace-agent-framework"
+name = "peercove-agent-framework"
 version = "2.2.0"
-description = "MindSpace Multi-Agent Intelligence & Care-Coordination Engine (LangGraph + MCP + Observability)"
+description = "PeerCove Multi-Agent Intelligence & Care-Coordination Engine (LangGraph + MCP + Observability)"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115.0",

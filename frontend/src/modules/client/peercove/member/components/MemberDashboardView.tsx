@@ -21,6 +21,11 @@ import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { Link } from "@/i18n/navigation";
 import { useSession } from "@/modules/client/auth/betterauth/auth-client";
 import { AppLogo } from "@/modules/client/shared/components/AppLogo";
+import {
+  PeerCoveA2UICard,
+  type PeerCoveA2UIAction,
+  type PeerCoveA2UISurface,
+} from "./PeerCoveA2UICard";
 import { detectSpeechLanguage } from "@/lib/language-detect";
 import {
   ArrowRight,
@@ -104,6 +109,7 @@ export interface CompanionChatMessage {
   sender: "user" | "companion";
   text: string;
   timestamp: string;
+  a2uiSurface?: PeerCoveA2UISurface | null;
 }
 
 export interface MemberDashboardViewProps {
@@ -834,6 +840,7 @@ export function MemberDashboardView({
     ]);
 
     let finalAccumulated = "";
+    let capturedA2UISurface: PeerCoveA2UISurface | null = null;
     let finalAgentMeta: {
       activeTier?: number;
       isCrisis?: boolean;
@@ -889,7 +896,12 @@ export function MemberDashboardView({
               const parsed = JSON.parse(line);
               if (parsed.type === "text_delta" && parsed.data?.content) {
                 accumulated += parsed.data.content;
+              } else if (parsed.type === "a2ui_surface" && parsed.surface) {
+                capturedA2UISurface = parsed.surface as PeerCoveA2UISurface;
               } else if (parsed.type === "agent_end") {
+                if (parsed.a2ui_surface) {
+                  capturedA2UISurface = parsed.a2ui_surface as PeerCoveA2UISurface;
+                }
                 if (parsed.session_id) {
                   if (!chatSessionId) setChatSessionId(parsed.session_id);
                   finalAgentMeta.agentSessionId = parsed.session_id;
@@ -941,7 +953,11 @@ export function MemberDashboardView({
           }
 
           setChatMessages((prev) =>
-            prev.map((m) => (m.id === agentMsgId ? { ...m, text: accumulated } : m))
+            prev.map((m) =>
+              m.id === agentMsgId
+                ? { ...m, text: accumulated, a2uiSurface: capturedA2UISurface ?? m.a2uiSurface }
+                : m
+            )
           );
         }
 
@@ -1620,8 +1636,34 @@ export function MemberDashboardView({
                           <div className="whitespace-pre-wrap">{msg.text}</div>
                         )}
 
+                        {/* Declarative PeerCove A2UI Surface */}
+                        {msg.sender === "companion" && msg.a2uiSurface && (
+                          <PeerCoveA2UICard
+                            surface={msg.a2uiSurface}
+                            onAction={(action: PeerCoveA2UIAction) => {
+                              if (action.actionType === "open_schedule_modal") {
+                                setIsBookModalOpen(true);
+                              } else if (action.actionType === "open_mood_modal") {
+                                setIsMoodModalOpen(true);
+                              } else if (action.actionType === "open_journal_modal") {
+                                setActiveCenterView("analytics");
+                              } else if (action.actionType === "start_breathing") {
+                                void handleSendChatMessage("Let's do a guided 4-7-8 breathing exercise together");
+                              } else if (action.actionType === "call_helpline") {
+                                const tel = action.payload?.tel || "14416";
+                                if (typeof window !== "undefined") {
+                                  window.open(`tel:${tel}`, "_self");
+                                }
+                                setIsCrisisModalOpen(true);
+                              } else if (action.actionType === "send_prompt" && action.payload?.prompt) {
+                                void handleSendChatMessage(String(action.payload.prompt));
+                              }
+                            }}
+                          />
+                        )}
+
                         {/* Direct In-Chat Action to Book Support / Listening Session */}
-                        {msg.sender === "companion" && (msg.text.includes("Book") || msg.text.includes("appointment") || msg.text.includes("session") || msg.text.includes("Session") || msg.text.includes("Listener")) && (
+                        {msg.sender === "companion" && !msg.a2uiSurface && (msg.text.includes("Book") || msg.text.includes("appointment") || msg.text.includes("session") || msg.text.includes("Session") || msg.text.includes("Listener")) && (
                           <div className="pt-3">
                             <Button
                               size="sm"

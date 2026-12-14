@@ -59,19 +59,73 @@ function buildContextualFallback(message: string): { text: string; isCrisis: boo
   };
 }
 
+function buildFallbackA2UISurface(
+  fallback: { text: string; isCrisis: boolean; activeTier: number },
+  resolvedSessionId: string,
+) {
+  if (fallback.isCrisis) {
+    return {
+      surfaceId: `a2ui-${resolvedSessionId}`,
+      version: "1.0",
+      cardType: "crisis_emergency_card",
+      title: "Immediate 24/7 Crisis Support",
+      subtitle: "You are not alone. Connect with a trained crisis responder right now.",
+      badges: ["Urgent Safety", "Non-LLM Verified"],
+      metrics: [
+        { label: "Tele-MANAS (India)", value: "14416", tone: "critical" },
+        { label: "Emergency", value: "112 / 988", tone: "critical" },
+      ],
+      actions: [
+        { id: "call-telemanas", label: "Call Tele-MANAS 14416", actionType: "call_helpline", primary: true, payload: { tel: "14416" } },
+        { id: "call-988", label: "Call / Text 988", actionType: "call_helpline", payload: { tel: "988" } },
+      ],
+    };
+  }
+  if (fallback.activeTier === 2) {
+    return {
+      surfaceId: `a2ui-${resolvedSessionId}`,
+      version: "1.0",
+      cardType: "peer_listener_match_card",
+      title: "Peer Listener Listening Room",
+      subtitle: "Connect with a verified Peer Listener in a private, encrypted room.",
+      badges: ["Tier 2 Peer Support", "Non-Clinical"],
+      actions: [
+        { id: "open-schedule", label: "Schedule Peer Session", actionType: "open_schedule_modal", primary: true },
+        { id: "start-breathing", label: "4-7-8 Calm Breathing", actionType: "start_breathing" },
+      ],
+    };
+  }
+  return {
+    surfaceId: `a2ui-${resolvedSessionId}`,
+    version: "1.0",
+    cardType: "somatic_grounding_card",
+    title: "PeerCove Sanctuary Quick Actions",
+    subtitle: "Try guided 4-7-8 breathing, log your mood, or connect with a Peer Listener.",
+    badges: ["Tier 1 Sanctuary", "Private"],
+    actions: [
+      { id: "start-breathing", label: "Start 4-7-8 Breathing", actionType: "start_breathing", primary: true },
+      { id: "log-mood", label: "Log Mood Pulse", actionType: "open_mood_modal" },
+      { id: "connect-peer", label: "Peer Listener", actionType: "open_schedule_modal" },
+    ],
+  };
+}
+
 function createSseFallbackResponse(
   fallback: { text: string; isCrisis: boolean; activeTier: number },
   sessionId?: string,
 ) {
   const resolvedSessionId = sessionId || `fallback-${Date.now()}`;
+  const a2uiSurface = buildFallbackA2UISurface(fallback, resolvedSessionId);
   const fallbackDelta = JSON.stringify({ type: "text_delta", data: { content: fallback.text } });
+  const fallbackSurface = JSON.stringify({ type: "a2ui_surface", surface: a2uiSurface });
   const fallbackEnd = JSON.stringify({
     type: "agent_end",
     session_id: resolvedSessionId,
     is_crisis: fallback.isCrisis,
     active_tier: fallback.activeTier,
+    a2ui_surface: a2uiSurface,
   });
-  const sseFallback = `data: ${fallbackDelta}\n\ndata: ${fallbackEnd}\n\n`;
+  const sseFallback = `data: ${fallbackDelta}\n\ndata: ${fallbackSurface}\n\ndata: ${fallbackEnd}\n\n`;
   return new NextResponse(sseFallback, {
     headers: {
       "Content-Type": "text/event-stream; charset=utf-8",

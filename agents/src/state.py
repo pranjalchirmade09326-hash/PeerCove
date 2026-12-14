@@ -1,5 +1,5 @@
 """
-MindSpace Central Agent State Definition.
+PeerCove Central Agent State Definition.
 Maintains session tracking, message streams, care tiers, safety metadata,
 and asynchronous human-in-the-loop listener matching saga state.
 """
@@ -7,7 +7,7 @@ from typing import TypedDict, Annotated, List, Optional, Dict, Any
 import operator
 
 
-class MindSpaceAgentState(TypedDict, total=False):
+class PeerCoveAgentState(TypedDict, total=False):
     # Session & Identity Context
     session_id: str
     member_id: str
@@ -33,11 +33,19 @@ class MindSpaceAgentState(TypedDict, total=False):
     matched_listener_name: Optional[str]
     saga_status: Optional[str]  # e.g., "AWAITING_HUMAN_ACCEPTANCE", "CONNECTED"
 
+    # PHA Shared User State Bus & Quantitative Data Science (DS) Context
+    user_state_bus: Dict[str, Any]
+    ds_metrics: Dict[str, Any]
+    behavioral_memories: List[str]
+    intent: str
+    guardrail_status: str  # "ok" | "rewritten" | "emergency_escalate"
+    a2ui_surface: Optional[Dict[str, Any]]
+
     # LangGraph Routing Signal
     active_node: str
     sentinel_latency_ms: float
     next_node: str
 
 
-# Backwards-compatible alias for existing PeerCove imports
-PeerCoveAgentState = MindSpaceAgentState
+# Backwards-compatible alias
+MindSpaceAgentState = PeerCoveAgentState

@@ -157,43 +157,6 @@ export default function LoginPage() {
     }
   };
 
-  const handleQuickLaunch = async (role: RoleOption) => {
-    setSelectedRole(role);
-    setIsSubmitting(true);
-    const config = ROLE_CONFIGS[role];
-
-    try {
-      const res = await fetch("/api/auth/dev-login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          role,
-          name: `${config.title} User`,
-          email: `${role}@peercove.local`,
-          redirectUrl: config.path,
-          locale,
-        }),
-      });
-
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        toast.success(`Opening ${config.title}…`);
-        const targetUrl = data.redirectUrl || `/${locale}${config.path}`;
-        if (typeof window !== "undefined") {
-          window.location.href = targetUrl;
-        } else {
-          router.push(config.path as any);
-        }
-      } else {
-        toast.error("Quick sign-in failed.");
-      }
-    } catch {
-      toast.error("Could not initialize session.");
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
   return (
     <div className="w-full max-w-xl mx-auto space-y-6 py-6 px-4">
       {/* Brand Header */}
@@ -220,51 +183,6 @@ export default function LoginPage() {
         </CardHeader>
 
         <CardContent className="space-y-5 pt-6">
-          {/* ── 1-Click Instant Demo Login ── */}
-          <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
-                <Sparkles className="size-4 text-emerald-600 animate-pulse" />
-                1-Click Instant Demo Login
-              </span>
-              <span className="text-[10px] bg-emerald-600/20 text-emerald-700 dark:text-emerald-300 font-semibold px-2 py-0.5 rounded-full">
-                Instant Access
-              </span>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Click any workspace below to log in directly:
-            </p>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {(Object.keys(ROLE_CONFIGS) as RoleOption[]).map((r) => {
-                const config = ROLE_CONFIGS[r];
-                const Icon = config.icon;
-                return (
-                  <Button
-                    key={r}
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={isSubmitting}
-                    onClick={() => handleQuickLaunch(r)}
-                    className="h-10 text-xs px-3 rounded-xl border-emerald-600/30 bg-background/90 hover:bg-[#236B54] hover:text-white transition-all shadow-xs flex items-center justify-start gap-2"
-                  >
-                    <Icon className="size-3.5 shrink-0 text-emerald-600" />
-                    <span className="font-semibold truncate">{config.title}</span>
-                  </Button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="relative flex items-center justify-center pt-2">
-            <div className="absolute inset-0 flex items-center">
-              <span className="w-full border-t border-border/50" />
-            </div>
-            <span className="relative bg-card px-2 text-[11px] uppercase tracking-wider text-muted-foreground">
-              Or sign in with email & password
-            </span>
-          </div>
-
           <form onSubmit={handleLogin} className="space-y-4">
             {/* Email */}
             <div className="space-y-1.5">
