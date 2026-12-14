@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.realtime import member_event_bus, orchestration_event_bus
 from app.models.operations import SafetyCase
-from app.models.wellbeing import AgentExecution, McpToolInvocation
+from app.models.wellbeing import AgentExecution, AgentCheckpoint, McpToolInvocation
 
 router = APIRouter(prefix="/api/v1/orchestration", tags=["Multi-Agent Orchestration"])
 
@@ -207,3 +207,73 @@ async def stream_orchestration_events(request: Request):
             "Connection": "keep-alive",
         },
     )
+
+
+class AgentCheckpointUpsert(BaseModel):
+    member_id: str = "member-sanctuary"
+    state_json: dict = {}
+    saga_status: Optional[str] = None
+    active_node: str = "intake"
+    active_tier: int = 1
+
+
+@router.put("/checkpoints/{thread_id}")
+async def upsert_agent_checkpoint(
+    thread_id: str,
+    payload: AgentCheckpointUpsert,
+    db: AsyncSession = Depends(get_db),
+):
+    """Persists or updates a LangGraph thread checkpoint in PostgreSQL via Engine 3."""
+    res = await db.execute(select(AgentCheckpoint).where(AgentCheckpoint.thread_id == thread_id))
+    cp = res.scalar_one_or_none()
+    now = datetime.utcnow()
+    if cp:
+        cp.member_id = payload.member_id or cp.member_id
+        cp.state_json = payload.state_json or {}
+        cp.saga_status = payload.saga_status
+        cp.active_node = payload.active_node
+        cp.active_tier = payload.active_tier
+        cp.updated_at = now
+    else:
+        cp = AgentCheckpoint(
+            thread_id=thread_id,
+            member_id=payload.member_id or "member-sanctuary",
+            state_json=payload.state_json or {},
+            saga_status=payload.saga_status,
+            active_node=payload.active_node,
+            active_tier=payload.active_tier,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(cp)
+    await db.commit()
+    return {
+        "thread_id": cp.thread_id,
+        "member_id": cp.member_id,
+        "saga_status": cp.saga_status,
+        "active_node": cp.active_node,
+        "active_tier": cp.active_tier,
+        "updated_at": cp.updated_at.isoformat(),
+    }
+
+
+@router.get("/checkpoints/{thread_id}")
+async def get_agent_checkpoint(
+    thread_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Loads a persisted LangGraph thread checkpoint from PostgreSQL for saga/session rehydration."""
+    res = await db.execute(select(AgentCheckpoint).where(AgentCheckpoint.thread_id == thread_id))
+    cp = res.scalar_one_or_none()
+    if not cp:
+        return {"found": False, "thread_id": thread_id, "state_json": None}
+    return {
+        "found": True,
+        "thread_id": cp.thread_id,
+        "member_id": cp.member_id,
+        "state_json": cp.state_json,
+        "saga_status": cp.saga_status,
+        "active_node": cp.active_node,
+        "active_tier": cp.active_tier,
+        "updated_at": cp.updated_at.isoformat() if cp.updated_at else None,
+    }

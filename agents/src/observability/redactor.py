@@ -2,6 +2,7 @@
 PII Sanitization & Redaction Interceptor.
 Scrubs PII patterns from operational logs and telemetry spans prior to export.
 """
+import logging
 import re
 from typing import Any, Dict
 
@@ -57,3 +58,20 @@ class PIIRedactor:
             else:
                 sanitized[key] = value
         return sanitized
+
+
+class PIIRedactingFilter(logging.Filter):
+    """Logging filter that scrubs PII from operational log messages and args."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str):
+            record.msg = PIIRedactor.redact_text(record.msg)
+        if record.args:
+            if isinstance(record.args, tuple):
+                record.args = tuple(
+                    PIIRedactor.redact_text(a) if isinstance(a, str) else a
+                    for a in record.args
+                )
+            elif isinstance(record.args, dict):
+                record.args = PIIRedactor.redact_dict(record.args)
+        return True

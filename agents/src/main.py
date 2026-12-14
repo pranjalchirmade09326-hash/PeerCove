@@ -30,7 +30,13 @@ from dotenv import load_dotenv
 # Load environment variables from agents/.env
 load_dotenv(agents_root / ".env")
 
-from src.orchestrator import orchestrator_app, build_initial_state, resume_listener_saga, route_next_node
+from src.orchestrator import (
+    orchestrator_app,
+    build_initial_state,
+    load_checkpoint_from_engine3,
+    resume_listener_saga,
+    route_next_node,
+)
 from src.nodes.voice_service import synthesize_speech, transcribe_audio
 from src.nodes.llm_client import invoke_gemini_chat
 from src.tools.mcp_client import MindSpaceMCPClient, resolve_mcp_gateway_url
@@ -182,6 +188,29 @@ async def report_agent_execution(
     try:
         async with httpx.AsyncClient(timeout=1.5) as client:
             await client.post(orch_url, json=payload)
+            cp_url = resolve_mcp_gateway_url().rsplit("/mcp/call", 1)[0] + f"/api/v1/orchestration/checkpoints/{session_id}"
+            cp_state = {
+                "session_id": session_id,
+                "member_id": member_id or "member-sanctuary",
+                "active_tier": int(final_state.get("active_tier", 1)),
+                "triage_score": final_state.get("triage_score"),
+                "is_crisis": bool(final_state.get("is_crisis", False)),
+                "match_request_id": final_state.get("match_request_id"),
+                "matched_listener_id": final_state.get("matched_listener_id"),
+                "matched_listener_name": final_state.get("matched_listener_name"),
+                "saga_status": final_state.get("saga_status"),
+                "messages": list(final_state.get("messages", []))[-12:],
+            }
+            await client.put(
+                cp_url,
+                json={
+                    "member_id": member_id or "member-sanctuary",
+                    "state_json": cp_state,
+                    "saga_status": final_state.get("saga_status"),
+                    "active_node": active_node,
+                    "active_tier": int(final_state.get("active_tier", 1)),
+                },
+            )
     except Exception as exc:
         logger.debug(f"[orchestration-telemetry] skipped: {exc}")
 
@@ -304,6 +333,11 @@ async def intake_stream_endpoint(req: IntakeRequest, authorization: Optional[str
     config = {"configurable": {"thread_id": sess_id}}
     existing_snapshot = orchestrator_app.get_state(config)
     has_checkpoint = bool(existing_snapshot and existing_snapshot.values and existing_snapshot.values.get("messages"))
+    if not has_checkpoint:
+        restored_cp = await asyncio.to_thread(load_checkpoint_from_engine3, sess_id)
+        if restored_cp and restored_cp.get("messages"):
+            orchestrator_app.update_state(config, restored_cp)
+            has_checkpoint = True
     turn_messages = [{"role": "user", "content": req.message}] if has_checkpoint else list(history)
 
     initial_state = build_initial_state(

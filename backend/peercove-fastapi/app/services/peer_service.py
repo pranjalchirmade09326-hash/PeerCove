@@ -932,14 +932,13 @@ class PeerService(BaseService):
         if payload.post_mood_score is not None:
             score_val = int(round(float(payload.post_mood_score)))
             mood_code = "peaceful" if score_val >= 8 else ("calm" if score_val >= 6 else ("neutral" if score_val >= 4 else "stressed"))
-            valence = "positive" if score_val >= 7 else ("neutral" if score_val >= 5 else "negative")
             mood_entry = MoodEntry(
                 id=uuid.uuid4(),
                 member_id=user_id,
                 mood_code=mood_code,
-                valence=valence,
-                arousal="calm",
+                scale_code="1-10",
                 scale_value=score_val,
+                source_type="peer_session_reflection",
                 recorded_at=now,
                 note_ciphertext=encrypt_content(
                     f"Post-peer-session mood ({payload.post_mood_label or mood_code}). Rating: {payload.rating}/5. {raw_text}".strip()

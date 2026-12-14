@@ -101,6 +101,8 @@ class PeerMessage(Base):
     delivery_state = Column(Text, default="sent", nullable=False)
     sent_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
 
+    conversation = relationship("PeerConversation", back_populates="messages")
+
 
 class PeerSoapRecord(Base):
     __tablename__ = "peer_soap_records"
@@ -117,5 +119,3 @@ class PeerSoapRecord(Base):
     duration_seconds = Column(Integer, default=0, nullable=False)
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
-
-    conversation = relationship("PeerConversation", back_populates="messages")

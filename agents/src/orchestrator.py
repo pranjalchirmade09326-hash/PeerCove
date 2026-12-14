@@ -196,6 +196,31 @@ checkpointer = create_checkpointer()
 orchestrator_app = graph_builder.compile(checkpointer=checkpointer)
 
 
+def _checkpoint_api_base() -> str:
+    gateway = os.getenv(
+        "MCP_GATEWAY_URL",
+        f"{os.getenv('CORE_API_URL', 'http://localhost:8080').rstrip('/')}/mcp/call",
+    )
+    return gateway.rsplit("/mcp/call", 1)[0] + "/api/v1/orchestration/checkpoints"
+
+
+def load_checkpoint_from_engine3(session_id: str) -> Optional[Dict[str, Any]]:
+    """Loads a persisted LangGraph thread checkpoint from Engine 3 PostgreSQL (zero direct SQL)."""
+    try:
+        import httpx
+
+        url = f"{_checkpoint_api_base()}/{session_id}"
+        with httpx.Client(timeout=1.2) as client:
+            res = client.get(url)
+            if res.status_code == 200:
+                data = res.json()
+                if data.get("found") and isinstance(data.get("state_json"), dict):
+                    return data["state_json"]
+    except Exception:
+        pass
+    return None
+
+
 def resume_listener_saga(
     session_id: str,
     listener_id: str,
@@ -205,10 +230,17 @@ def resume_listener_saga(
     """
     Rehydrates a suspended LangGraph checkpoint when a volunteer listener accepts
     a match request, transitioning saga_status to CONNECTED.
+    Falls back to Engine 3 persisted checkpoint if in-memory MemorySaver was restarted.
     """
     config = {"configurable": {"thread_id": session_id}}
     snapshot = orchestrator_app.get_state(config)
     values = dict(snapshot.values) if snapshot and snapshot.values else {}
+
+    if not values:
+        restored = load_checkpoint_from_engine3(session_id)
+        if restored:
+            orchestrator_app.update_state(config, restored)
+            values = restored
 
     if not values:
         raise KeyError(f"No checkpoint found for session_id '{session_id}'")

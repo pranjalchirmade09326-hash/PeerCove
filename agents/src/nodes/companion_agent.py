@@ -1,6 +1,7 @@
 from typing import Dict, Any
 from src.state import MindSpaceAgentState
 from src.nodes.llm_client import invoke_gemini_chat
+from src.tools.mcp_client import MindSpaceMCPClient
 from src.observability.tracer import trace_agent_execution
 
 COMPANION_PROMPT = """
@@ -30,6 +31,23 @@ Key Responsibilities:
 @trace_agent_execution("companion")
 def companion_node(state: MindSpaceAgentState) -> Dict[str, Any]:
     messages = state.get("messages", [])
+    last_user_msg = ""
+    for m in reversed(messages):
+        if m.get("role") == "user":
+            last_user_msg = str(m.get("content", ""))
+            break
+
+    if last_user_msg and state.get("session_id"):
+        MindSpaceMCPClient(timeout_seconds=0.8, max_retries=0).call_core_mcp_sync(
+            "record_intake_response",
+            {
+                "intake_id": state.get("session_id"),
+                "question_id": f"companion-{len(messages)}",
+                "response": last_user_msg[:500],
+            },
+            auth_token=state.get("auth_token"),
+        )
+
     reply = invoke_gemini_chat(
         COMPANION_PROMPT, messages, temperature=0.7, agent_name="companion"
     )

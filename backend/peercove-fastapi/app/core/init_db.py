@@ -10,6 +10,7 @@ from app.models.wellbeing import (
     CompanionThread,
     CompanionMessage,
     AgentExecution,
+    AgentCheckpoint,
     McpToolInvocation,
 )
 from app.models.intake import IntakeSession

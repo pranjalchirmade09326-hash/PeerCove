@@ -17,7 +17,7 @@ class MindSpaceAgentState(TypedDict, total=False):
     # Message Stream (appends new messages automatically via operator.add)
     messages: Annotated[List[Dict[str, Any]], operator.add]
 
-    # Stepped-Care Classification (1: Self-Help, 2: Peer Listener, 3: Clinical Care)
+    # Stepped-Care Classification (1: Self-Help, 2: Peer Listener & Session Coordination, 3: Crisis Helpline Escalation)
     active_tier: int
     primary_concerns: List[str]
     triage_score: Optional[int]

@@ -149,3 +149,16 @@ class McpToolInvocation(Base):
     result_json = Column(JSON, default=dict, nullable=False)
     latency_ms = Column(Numeric(8, 3), nullable=True)
     created_at = Column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+
+
+class AgentCheckpoint(Base):
+    __tablename__ = "agent_checkpoints"
+
+    thread_id = Column(Text, primary_key=True)
+    member_id = Column(Text, default="member-sanctuary", nullable=False, index=True)
+    state_json = Column(JSON, default=dict, nullable=False)
+    saga_status = Column(Text, nullable=True)
+    active_node = Column(Text, default="intake", nullable=False)
+    active_tier = Column(Integer, default=1, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)

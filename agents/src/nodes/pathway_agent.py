@@ -2,8 +2,8 @@
 Support Pathway Agent Node (Stepped-Care Triage & Tier Assignment).
 
 Evaluates member distress signals and explicit preferences to assign
-Tier 1 (AI-Guided Self-Help), Tier 2 (Volunteer Peer Support), or
-Tier 3 (Care Coordination & Professional Navigation).
+Tier 1 (AI-Guided Self-Help) or Tier 2 (Verified Peer Listener Support & Listening Room Coordination),
+while reserving acute self-harm escalation for Safety Sentinel emergency helplines.
 """
 from src.state import MindSpaceAgentState
 from src.nodes.llm_client import call_llm_with_fallback

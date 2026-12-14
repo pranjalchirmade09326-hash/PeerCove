@@ -1,8 +1,8 @@
-# PeerCove 🏥 🌊
-**AI-Native Peer Support, Mental Wellness & Connected Telehealth Platform**
-PeerCove is an AI-assisted mental wellness and collaborative care platform designed to provide a calm, supportive harbor for individuals seeking guided conversations, peer-to-peer listening, and professional telehealth care.
+# PeerCove 🌊
+**AI-Native Peer Support & Non-Clinical Mental Wellness Sanctuary**
+PeerCove is an AI-assisted mental wellness and community peer-support platform designed to provide a calm, supportive harbor for individuals seeking guided self-help conversations, verified peer-to-peer listening, and structured emotional reflection.
 
-The platform seamlessly connects citizens, peer listeners, healthcare providers, and clinical supervisors through guided intake, real-time matching, encrypted telehealth rooms, and FHIR-compliant electronic health records.
+The platform seamlessly connects members, trained peer listeners, listener supervisors, and safety operations teams through guided intake, real-time matching, encrypted listening rooms, and AES-256-GCM protected wellbeing records.
 ---
 ## 🌐 Live Deployments
 
@@ -13,12 +13,12 @@ The platform seamlessly connects citizens, peer listeners, healthcare providers,
 
 ## ✨ Key Features
 
-- **Guided Mental Wellness Intake**: Conversational text and voice intake that adapts to patient pace and comfort level.
-- **Peer & Listener Matching**: Real-time matching queue connecting individuals with empathetic, trained listeners and clinicians.
-- **Live Consultation Rooms**: LiveKit-powered WebRTC video, audio, and secure text rooms with in-session clinical safety monitors.
-- **Ambient Voice & SOAP Notes**: Real-time clinical audio capture with automated transcript synthesis and clinician SOAP note generation.
-- **FHIR R4 Electronic Health Records**: Native HL7 FHIR R4 clinical data storage (Conditions, Observations, Encounters, and ServiceRequests).
-- **Model Context Protocol (MCP)**: Built-in MCP server allowing authenticated AI assistants to query clinical records safely under HIPAA boundaries.
+- **Guided Mental Wellness Intake**: Conversational text and voice intake that adapts to member pace and comfort level.
+- **Peer & Listener Matching**: Real-time matching queue connecting individuals with empathetic, trained peer listeners.
+- **Live Listening Rooms**: Encrypted WebRTC video, audio, and real-time WebSocket text rooms with inline safety sentinel monitors.
+- **Voice Sanctuary & Reflection SOAP Notes**: Multi-language speech transcription/synthesis with AES-256-GCM encrypted 4-part post-session reflection summaries (`peer_soap_records`) and mandatory 60s listener decompression cooldowns.
+- **Stepped-Care Non-Clinical Support**: Strictly Peer-Listener-only pathways (`Tier 1`: AI Self-Help & Grounding, `Tier 2`: Verified Peer Listener & Peer Listening Rooms — no doctors, therapists, or clinical diagnoses).
+- **Model Context Protocol (MCP)**: Built-in typed MCP gateway (`POST /mcp/call`) ensuring AI agents hold zero direct PostgreSQL credentials.
 - **Deterministic Crisis Sentinel**: Automatic keyword and sentiment circuit breakers routing to emergency resources (Tele-MANAS 14416 / US 988).
 - **Multi-Role Workspaces**: Tailored dashboards for Members, Listeners, Supervisors, and Safety Administrators.
 
@@ -45,7 +45,7 @@ The platform seamlessly connects citizens, peer listeners, healthcare providers,
 PeerCove follows Clean Architecture principles with strict layer boundaries across frontend and backend services:
 
 ```text
-Intake / Reflection → Triage & Safety Check → Peer / Clinician Match → Video Consultation → FHIR Documentation
+Intake / Reflection → Safety Sentinel & Triage → Peer Listener Match → Listening Room → Encrypted Reflection & Mood Sync
 ```
 
 ### Architecture Layers:
