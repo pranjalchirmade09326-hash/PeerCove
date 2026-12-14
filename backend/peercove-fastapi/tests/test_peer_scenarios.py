@@ -347,9 +347,11 @@ class TestScenario4WorkloadLimitAndCooldown:
             prof = (await db.execute(select(ListenerProfile).where(ListenerProfile.user_id == lid))).scalar_one()
             assert prof.active_now is False
 
-            # After decompression period expires: restore online availability
+            # After decompression period expires: restore online availability & clear cooldown
             await svc.update_listener_profile(lid, ListenerProfileUpdate(active_now=True))
             prof_restored = (await db.execute(select(ListenerProfile).where(ListenerProfile.user_id == lid))).scalar_one()
+            prof_restored.cooldown_until = None
+            await db.flush()
             assert prof_restored.active_now is True
 
             # Listener capacity is restored: can now accept Session 2

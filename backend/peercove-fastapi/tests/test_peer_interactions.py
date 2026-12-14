@@ -713,17 +713,16 @@ class TestSeam5PostSessionPipeline:
             soap_res = await svc.save_soap_note(lid, conv_id, payload)
             assert soap_res["status"] == "success"
 
-            # Verify persisted message ciphertext
-            stmt = select(PeerMessage).where(
-                PeerMessage.conversation_id == uuid.UUID(conv_id),
-                PeerMessage.sender_user_id == lid
+            # Verify persisted encrypted PeerSoapRecord
+            from app.models.peer import PeerSoapRecord
+            stmt = select(PeerSoapRecord).where(
+                PeerSoapRecord.conversation_id == uuid.UUID(conv_id),
             )
             raw_soap = (await db.execute(stmt)).scalars().all()
             assert len(raw_soap) >= 1
-            soap_msg = raw_soap[-1]
-            assert isinstance(soap_msg.content_ciphertext, bytes)
-            decrypted = decrypt_content(soap_msg.content_ciphertext, soap_msg.key_version)
-            assert "[SOAP RECORD]" in decrypted
+            soap_rec = raw_soap[-1]
+            assert isinstance(soap_rec.subjective_ciphertext, bytes)
+            decrypted = decrypt_content(soap_rec.subjective_ciphertext, soap_rec.key_version)
             assert "Member reports acute stress" in decrypted
         run_async(_test())
 

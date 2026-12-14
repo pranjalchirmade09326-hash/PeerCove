@@ -426,8 +426,11 @@ class TestCaregiverWorkloadCapacity:
             assert exc_info.value.status_code == 400
             assert exc_info.value.detail == "CAPACITY_LIMIT_EXCEEDED"
 
-            # Close first conversation -> capacity restored
+            # Close first conversation -> simulate 60s cooldown expiry -> capacity restored
             await svc.close_conversation(lid, acc1["conversation_id"])
+            prof_after = (await db.execute(select(ListenerProfile).where(ListenerProfile.user_id == lid))).scalar_one()
+            prof_after.cooldown_until = None
+            await db.flush()
 
             # Can now accept second session
             acc2 = await svc.accept_match_request(lid, r2["id"])
@@ -818,13 +821,14 @@ class TestListenerSoapNotes:
             conv = (await db.execute(c_stmt)).scalar_one()
             assert conv.conversation_state == "closed"
 
-            # Verify SOAP note was saved as encrypted PeerMessage
-            msg_stmt = select(PeerMessage).where(
-                PeerMessage.conversation_id == uuid.UUID(conv_id)
-            ).order_by(PeerMessage.sequence_no.desc())
-            last_msg = (await db.execute(msg_stmt)).scalars().first()
-            decrypted = decrypt_content(last_msg.content_ciphertext, last_msg.key_version)
-            assert "[SOAP RECORD]" in decrypted
+            # Verify SOAP note was saved as encrypted PeerSoapRecord
+            from app.models.peer import PeerSoapRecord
+            soap_stmt = select(PeerSoapRecord).where(
+                PeerSoapRecord.conversation_id == uuid.UUID(conv_id)
+            )
+            soap_rec = (await db.execute(soap_stmt)).scalars().first()
+            assert soap_rec is not None
+            decrypted = decrypt_content(soap_rec.subjective_ciphertext, soap_rec.key_version)
             assert "Member expressed anxiety" in decrypted
         run_async(_test())
 
