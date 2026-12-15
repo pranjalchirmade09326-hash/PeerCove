@@ -13,6 +13,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Loader2, Copy, Check } from "lucide-react";
 
 interface DemoAccount {
+  userId: string;
   email: string;
   password: string;
   name: string;
@@ -24,17 +25,19 @@ interface DemoAccount {
 
 const DEMO_ACCOUNTS: DemoAccount[] = [
   {
-    email: "member@demo.com",
-    password: "demo123456",
-    name: "Sarah Chen",
+    userId: "usr-demo-member-01",
+    email: "member@peercove.test",
+    password: "PeerCoveDemo123!",
+    name: "Priya Sharma",
     role: "member",
     description: "Member with 15 journal entries & 7-day streak",
     avatar: "👩‍💼",
     color: "from-emerald-500 to-teal-600",
   },
   {
+    userId: "usr-demo-member-02",
     email: "member2@demo.com",
-    password: "demo123456",
+    password: "PeerCoveDemo123!",
     name: "Alex Rivera",
     role: "member",
     description: "Member with 8 journal entries & 4-day streak",
@@ -42,17 +45,19 @@ const DEMO_ACCOUNTS: DemoAccount[] = [
     color: "from-emerald-500 to-teal-600",
   },
   {
-    email: "listener@demo.com",
-    password: "demo123456",
-    name: "Marcus Johnson",
+    userId: "usr-demo-listener-01",
+    email: "listener@peercove.test",
+    password: "PeerCoveDemo123!",
+    name: "Aarav Patel",
     role: "listener",
-    description: "Listener with 4.8★ rating & 42 conversations",
+    description: "Listener with 4.9★ rating & 42 conversations",
     avatar: "🎧",
     color: "from-cyan-500 to-blue-600",
   },
   {
+    userId: "usr-demo-listener-02",
     email: "listener2@demo.com",
-    password: "demo123456",
+    password: "PeerCoveDemo123!",
     name: "Emma Williams",
     role: "listener",
     description: "Listener with 4.9★ rating & 58 conversations",
@@ -60,27 +65,30 @@ const DEMO_ACCOUNTS: DemoAccount[] = [
     color: "from-cyan-500 to-blue-600",
   },
   {
-    email: "supervisor@demo.com",
-    password: "demo123456",
-    name: "Rae Kim",
+    userId: "usr-demo-supervisor-01",
+    email: "supervisor@peercove.test",
+    password: "PeerCoveDemo123!",
+    name: "Dr. Meera Nair",
     role: "listener-supervisor",
     description: "Listener Supervisor overseeing pod quality & audits",
     avatar: "🧭",
     color: "from-blue-500 to-indigo-600",
   },
   {
-    email: "safety@demo.com",
-    password: "demo123456",
-    name: "Noor Haddad",
+    userId: "usr-demo-safety-01",
+    email: "safety@peercove.test",
+    password: "PeerCoveDemo123!",
+    name: "Kavita Rao",
     role: "safety-operations",
     description: "Safety Operations Specialist managing crisis triage",
     avatar: "🛡️",
     color: "from-amber-500 to-red-600",
   },
   {
-    email: "admin@demo.com",
-    password: "demo123456",
-    name: "Platform Administrator",
+    userId: "usr-demo-admin-01",
+    email: "admin@peercove.test",
+    password: "PeerCoveDemo123!",
+    name: "Platform Admin",
     role: "platform-administrator",
     description: "Administrator access to platform, telemetry & audits",
     avatar: "👨‍💻",
@@ -110,7 +118,7 @@ export const DemoLoginComponent: React.FC<DemoLoginComponentProps> = ({
 
     try {
       // Store demo credentials in localStorage for quick access
-      localStorage.setItem("userId", `demo-${account.role}`);
+      localStorage.setItem("userId", account.userId);
       localStorage.setItem("userRole", account.role);
       localStorage.setItem("displayName", account.name);
       localStorage.setItem("isDemoMode", "true");
@@ -121,7 +129,7 @@ export const DemoLoginComponent: React.FC<DemoLoginComponentProps> = ({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            userId: `demo-${account.role}`,
+            userId: account.userId,
             email: account.email,
             role: account.role,
             name: account.name,

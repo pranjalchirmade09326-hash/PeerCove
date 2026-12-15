@@ -56,7 +56,7 @@ export function MemberReportModal({
     onOpenChange?.(val);
     if (!val) onClose?.();
   };
-  const listenerName = session?.listenerName || "Dr. Vikram Sen / Aarav Sharma";
+  const listenerName = session?.listenerName || "Verified Peer Listener";
   const sessionDate = session?.date
     ? new Date(session.date).toLocaleDateString("en-IN", {
         day: "numeric",

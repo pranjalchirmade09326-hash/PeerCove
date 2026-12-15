@@ -23,13 +23,17 @@ services:
       - key: INTAKE_CURRENT_ENCRYPTION_KEY_VERSION
         value: "v1"
       - key: AUTH_ISSUER
-        value: "http://localhost:5001"
+        sync: false # Set in Render Dashboard to your live IAM/Frontend Auth issuer URL (e.g. https://peercove.vercel.app)
+      - key: AUTH_JWKS_URL
+        sync: false # Set in Render Dashboard to your live IAM JWKS URL (e.g. https://<your-iam-url>/api/auth/jwks)
       - key: AUTH_AUDIENCE
         value: "peercove-api"
+      - key: INTERNAL_SERVICE_KEY
+        sync: false # Match peercove-agents INTERNAL_SERVICE_KEY
       - key: ENVIRONMENT
         value: "production"
 
-  # ── PeerCove Multi-Agent Intelligence (Optional) ─────────────
+  # ── PeerCove Multi-Agent Intelligence ───────────────────────
   - type: web
     name: peercove-agents
     runtime: docker
@@ -41,5 +45,21 @@ services:
     envVars:
       - key: GEMINI_API_KEY
         sync: false # Set in Render Dashboard with your Gemini API key
+      - key: CORE_API_URL
+        sync: false # Set to https://<peercove-fastapi-url>
+      - key: MCP_GATEWAY_URL
+        sync: false # Set to https://<peercove-fastapi-url>/mcp/call
+      - key: INTERNAL_SERVICE_KEY
+        sync: false # Match peercove-fastapi internal service key
+      - key: OTEL_SERVICE_NAME
+        value: "peercove-agent-orchestrator"
+      - key: IAM_JWKS_URL
+        sync: false # Set to https://<your-iam-url>/api/auth/jwks
+      - key: IAM_ISSUER
+        sync: false # Set to https://<your-iam-url>
+      - key: IAM_AUDIENCE
+        value: "peercove-api"
+      - key: ENVIRONMENT
+        value: "production"
       - key: PORT
         value: "8018"

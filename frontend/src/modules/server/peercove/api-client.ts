@@ -26,14 +26,23 @@ interface ApiErrorResponse {
   detail?: string | Array<{ msg?: string; loc?: string[]; type?: string }> | Record<string, unknown>;
 }
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+
+function isLoopbackHost(hostname: string): boolean {
+  return LOOPBACK_HOSTS.has(hostname.toLowerCase());
+}
+
 async function requestBetterAuth(path: string): Promise<Response> {
-  const authUrl = process.env.BETTER_AUTH_URL ?? process.env.NEXT_PUBLIC_BETTER_AUTH_URL;
+  const authUrl =
+    process.env.BETTER_AUTH_INTERNAL_URL ||
+    process.env.BETTER_AUTH_URL ||
+    process.env.NEXT_PUBLIC_BETTER_AUTH_URL;
   if (!authUrl) {
     throw new Error("BETTER_AUTH_URL is not configured.");
   }
   const cookie = (await headers()).get("cookie") ?? "";
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 1200);
+  const timeoutId = setTimeout(() => controller.abort(), 3000);
   try {
     return await fetch(new URL(path, authUrl.replace("localhost", "127.0.0.1")), {
       headers: { cookie },
@@ -93,8 +102,8 @@ export async function getPeerCoveAuthSession(): Promise<BetterAuthIdentity | nul
   } catch {
     if (process.env.NODE_ENV !== "production") {
       return {
-        id: "usr-member-dev-01",
-        name: "PeerCove Member",
+        id: "usr-demo-member-01",
+        name: "Priya Sharma",
         email: "member@peercove.test",
       };
     }
@@ -188,7 +197,11 @@ export async function createPeerCoveApiClient() {
     throw new Error("PEERCOVE_API_URL is not configured.");
   }
   const baseUrl = new URL(apiUrl);
-  if (process.env.NODE_ENV === "production" && baseUrl.protocol !== "https:") {
+  if (
+    process.env.NODE_ENV === "production" &&
+    baseUrl.protocol !== "https:" &&
+    !(baseUrl.protocol === "http:" && isLoopbackHost(baseUrl.hostname))
+  ) {
     throw new Error("PEERCOVE_API_URL must use HTTPS in production.");
   }
 

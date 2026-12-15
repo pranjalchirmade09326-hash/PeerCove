@@ -159,7 +159,7 @@ async def transcribe_with_gemini(audio_file_bytes: bytes, mime_type: str = "audi
         }
     }
 
-    for model in ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash"]:
+    for model in ["gemini-3.1-flash-lite-preview", "gemini-3-flash-preview", "gemini-3.1-flash-lite"]:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={gemini_key}"
         headers = {
             "Content-Type": "application/json",
@@ -179,6 +179,8 @@ async def transcribe_with_gemini(audio_file_bytes: bytes, mime_type: str = "audi
                             if raw_text == "[SILENCE]" or "[SILENCE]" in raw_text.upper():
                                 return ""
                             return raw_text.strip(' "\'')
+                else:
+                    logger.warning(f"[transcribe_with_gemini] Model {model} returned {res.status_code}: {res.text[:200]}")
         except Exception as e:
             logger.warning(f"[transcribe_with_gemini] Model {model} transcription error: {e}")
 

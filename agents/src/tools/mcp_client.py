@@ -11,6 +11,8 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from src.auth import _is_loopback_url, _normalize_http_url
+
 logger = logging.getLogger(__name__)
 
 
@@ -19,10 +21,25 @@ class MCPToolExecutionError(Exception):
 
 
 def resolve_mcp_gateway_url() -> str:
-    return os.getenv(
-        "MCP_GATEWAY_URL",
-        f"{os.getenv('CORE_API_URL', 'http://localhost:8080').rstrip('/')}/mcp/call",
+    explicit_gateway = (os.getenv("MCP_GATEWAY_URL") or "").strip()
+    if explicit_gateway:
+        return _normalize_http_url(explicit_gateway, "http://localhost:8080/mcp/call")
+    core_base = _normalize_http_url(
+        os.getenv("CORE_API_URL"),
+        "http://localhost:8080",
     )
+    return f"{core_base}/mcp/call"
+
+
+def get_internal_service_headers(
+    base_headers: Optional[Dict[str, str]] = None,
+) -> Dict[str, str]:
+    """Builds headers forwarding X-Internal-Service-Key when configured."""
+    headers: Dict[str, str] = dict(base_headers or {})
+    internal_key = (os.getenv("INTERNAL_SERVICE_KEY") or "").strip()
+    if internal_key:
+        headers["X-Internal-Service-Key"] = internal_key
+    return headers
 
 
 class PeerCoveMCPClient:
@@ -40,11 +57,15 @@ class PeerCoveMCPClient:
 
     async def list_tools(self) -> List[Dict[str, Any]]:
         """Fetches the typed MCP tool catalog from Engine 3's /mcp/tools endpoint."""
-        tools_url = self.gateway_url.rsplit("/call", 1)[0] + "/tools"
+        tools_url = self.gateway_url.rstrip("/").rsplit("/call", 1)[0] + "/tools"
+        headers = get_internal_service_headers()
         for attempt in range(self.max_retries + 1):
             try:
-                async with httpx.AsyncClient(timeout=self.timeout) as client:
-                    res = await client.get(tools_url)
+                async with httpx.AsyncClient(
+                    timeout=self.timeout,
+                    trust_env=not _is_loopback_url(tools_url),
+                ) as client:
+                    res = await client.get(tools_url, headers=headers)
                     if res.status_code == 200:
                         data = res.json()
                         return data if isinstance(data, list) else data.get("tools", [])
@@ -72,14 +93,17 @@ class PeerCoveMCPClient:
             "params": arguments,
             "id": f"mcp-{uuid.uuid4().hex[:8]}",
         }
-        headers: Dict[str, str] = {"Content-Type": "application/json"}
+        headers = get_internal_service_headers({"Content-Type": "application/json"})
         if auth_token:
             headers["Authorization"] = f"Bearer {auth_token}"
 
         last_exc: Optional[Exception] = None
         for attempt in range(self.max_retries + 1):
             try:
-                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                async with httpx.AsyncClient(
+                    timeout=self.timeout,
+                    trust_env=not _is_loopback_url(self.gateway_url),
+                ) as client:
                     response = await client.post(
                         self.gateway_url, json=payload, headers=headers
                     )
@@ -110,7 +134,7 @@ class PeerCoveMCPClient:
         """
         Invokes Engine 3's typed /mcp/call REST endpoint using exponential backoff retries.
         """
-        headers: Dict[str, str] = {"Content-Type": "application/json"}
+        headers = get_internal_service_headers({"Content-Type": "application/json"})
         if auth_token:
             headers["Authorization"] = f"Bearer {auth_token}"
 
@@ -118,7 +142,10 @@ class PeerCoveMCPClient:
         last_exc: Optional[Exception] = None
         for attempt in range(self.max_retries + 1):
             try:
-                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                async with httpx.AsyncClient(
+                    timeout=self.timeout,
+                    trust_env=not _is_loopback_url(self.gateway_url),
+                ) as client:
                     response = await client.post(
                         self.gateway_url, json=payload, headers=headers
                     )
@@ -143,11 +170,14 @@ class PeerCoveMCPClient:
         Non-throwing synchronous helper for LangGraph sync nodes to invoke Engine 3's
         /mcp/call gateway cleanly without spawning nested asyncio event loops.
         """
-        headers: Dict[str, str] = {"Content-Type": "application/json"}
+        headers = get_internal_service_headers({"Content-Type": "application/json"})
         if auth_token:
             headers["Authorization"] = f"Bearer {auth_token}"
         try:
-            with httpx.Client(timeout=self.timeout) as client:
+            with httpx.Client(
+                timeout=self.timeout,
+                trust_env=not _is_loopback_url(self.gateway_url),
+            ) as client:
                 response = client.post(
                     self.gateway_url,
                     json={"tool_name": tool_name, "arguments": arguments},

@@ -3,7 +3,7 @@ import json
 from fastapi import APIRouter, Depends, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from app.core.realtime import peer_queue_event_bus
-from app.core.security import get_current_user_id
+from app.core.security import decode_verified_jwt, get_current_user_id, is_production
 from app.core.websocket_manager import manager
 from app.schemas.peer import (
     MatchRequestCreate,
@@ -16,7 +16,6 @@ from app.schemas.peer import (
 )
 from app.services.peer_service import PeerService, get_peer_service
 from typing import Dict, Any, Optional
-import jwt
 
 router = APIRouter(prefix="/api/v1", tags=["Peer Support"])
 
@@ -186,7 +185,10 @@ async def suggest_copilot_prompts(
 
 
 @router.get("/peer/stream")
-async def stream_peer_queue_events(request: Request):
+async def stream_peer_queue_events(
+    request: Request,
+    user_id: str = Depends(get_current_user_id),
+):
     """Real-time SSE stream for Peer Listener queue & match status events."""
     queue = peer_queue_event_bus.subscribe()
 
@@ -226,14 +228,17 @@ async def update_listener_profile(
 
 def extract_ws_user_id(websocket: WebSocket) -> Optional[str]:
     """Extract authenticated user_id from WebSocket headers or query parameters."""
-    # 1. Check custom identity headers
-    header_user = (
-        websocket.headers.get("x-user-id")
-        or websocket.headers.get("x-member-id")
-        or websocket.headers.get("x-listener-id")
-    )
-    if header_user and header_user.strip():
-        return header_user.strip()
+    prod = is_production()
+
+    # 1. Check custom identity headers (non-production dev/test seams only)
+    if not prod:
+        header_user = (
+            websocket.headers.get("x-user-id")
+            or websocket.headers.get("x-member-id")
+            or websocket.headers.get("x-listener-id")
+        )
+        if header_user and header_user.strip():
+            return header_user.strip()
 
     # 2. Check Bearer Authorization header
     auth_header = websocket.headers.get("authorization")
@@ -245,29 +250,28 @@ def extract_ws_user_id(websocket: WebSocket) -> Optional[str]:
         elif len(parts) == 1:
             raw_token = parts[0]
 
-    # 3. Check query parameters (?token=... or ?user_id=...)
+    # 3. Check query parameters (?token=... or ?auth_token=..., plus ?user_id= in non-production)
     if not raw_token:
-        raw_token = (
-            websocket.query_params.get("token")
-            or websocket.query_params.get("auth_token")
-            or websocket.query_params.get("user_id")
-            or websocket.query_params.get("userId")
-        )
+        raw_token = websocket.query_params.get("token") or websocket.query_params.get("auth_token")
+        if not raw_token and not prod:
+            raw_token = websocket.query_params.get("user_id") or websocket.query_params.get("userId")
 
     if not raw_token:
         return None
 
     token_str = str(raw_token).strip()
+    if not token_str or token_str in ("dev-jwt-token", "dev-mock-bearer-token"):
+        return None
+
     if "." in token_str:
-        try:
-            unverified = jwt.decode(token_str, options={"verify_signature": False})
-            sub = unverified.get("sub") or unverified.get("userId") or unverified.get("id")
+        claims = decode_verified_jwt(token_str)
+        if claims:
+            sub = claims.get("sub") or claims.get("userId") or claims.get("id")
             if sub:
                 return str(sub)
-        except Exception:
-            pass
+        return None
 
-    return token_str
+    return None if prod else token_str
 
 
 # WebSocket consultation channel

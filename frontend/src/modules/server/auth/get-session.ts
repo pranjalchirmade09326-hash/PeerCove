@@ -17,19 +17,19 @@ export function getDevSession(role = "member"): AuthResponse {
             ? "listener"
             : "member";
 
-  const roleDisplay: Record<string, { name: string; email: string }> = {
-    member: { name: "Sarah Jenkins", email: "member@peercove.app" },
-    listener: { name: "Aarav Sharma", email: "listener@peercove.app" },
-    "listener-supervisor": { name: "Dr. Alok Verma", email: "supervisor@peercove.app" },
-    "safety-operations": { name: "Riya Kapoor", email: "safety@peercove.app" },
-    "platform-administrator": { name: "System Administrator", email: "admin@peercove.app" },
+  const roleDisplay: Record<string, { id: string; name: string; email: string }> = {
+    member: { id: "usr-demo-member-01", name: "Priya Sharma", email: "member@peercove.test" },
+    listener: { id: "usr-demo-listener-01", name: "Aarav Patel", email: "listener@peercove.test" },
+    "listener-supervisor": { id: "usr-demo-supervisor-01", name: "Dr. Meera Nair", email: "supervisor@peercove.test" },
+    "safety-operations": { id: "usr-demo-safety-01", name: "Kavita Rao", email: "safety@peercove.test" },
+    "platform-administrator": { id: "usr-demo-admin-01", name: "Platform Admin", email: "admin@peercove.test" },
   };
-  const { name, email } = roleDisplay[cleanRole];
+  const { id, name, email } = roleDisplay[cleanRole];
   const redirectUrl = `/peercove/${cleanRole}`;
 
   return {
     user: {
-      id: `usr-${cleanRole}-01`,
+      id,
       name,
       email,
       emailVerified: true,
@@ -52,7 +52,7 @@ export function getDevSession(role = "member"): AuthResponse {
       updatedAt: new Date().toISOString(),
       ipAddress: "127.0.0.1",
       userAgent: "Local Dev Browser",
-      userId: `usr-${cleanRole}-01`,
+      userId: id,
       activeOrganizationId: "org-default-01",
       activeTeamId: null,
       impersonatedBy: null,
@@ -100,10 +100,10 @@ export const getServerSession = cache(async function getServerSession(): Promise
       const cookie = hdrs.get("cookie") || "";
 
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 150);
+      const timeout = setTimeout(() => controller.abort(), 5000);
 
       try {
-        const res = await fetch(`${authUrl}/api/auth/get-session`, {
+        const res = await fetch(`${authUrl.replace("localhost", "127.0.0.1")}/api/auth/get-session`, {
           headers: { cookie },
           cache: "no-store",
           signal: controller.signal,

@@ -56,9 +56,9 @@ interface AdminData {
 
 const demoMembers: MemberData[] = [
   {
-    email: "member@demo.com",
-    password: "demo123456",
-    displayName: "Sarah Chen",
+    email: "member@peercove.test",
+    password: "PeerCoveDemo123!",
+    displayName: "Priya Sharma",
     mood: "HAPPY",
     journalEntries: 15,
     supportSessions: 3,
@@ -66,7 +66,7 @@ const demoMembers: MemberData[] = [
   },
   {
     email: "member2@demo.com",
-    password: "demo123456",
+    password: "PeerCoveDemo123!",
     displayName: "Alex Rivera",
     mood: "ANXIOUS",
     journalEntries: 8,
@@ -77,17 +77,17 @@ const demoMembers: MemberData[] = [
 
 const demoListeners: ListenerData[] = [
   {
-    email: "listener@demo.com",
-    password: "demo123456",
-    displayName: "Marcus Johnson",
-    rating: 4.8,
+    email: "listener@peercove.test",
+    password: "PeerCoveDemo123!",
+    displayName: "Aarav Patel",
+    rating: 4.9,
     totalConversations: 42,
     activeNow: true,
     specialty: "anxiety-support",
   },
   {
     email: "listener2@demo.com",
-    password: "demo123456",
+    password: "PeerCoveDemo123!",
     displayName: "Emma Williams",
     rating: 4.9,
     totalConversations: 58,
@@ -97,9 +97,9 @@ const demoListeners: ListenerData[] = [
 ];
 
 const demoAdmin: AdminData = {
-  email: "admin@demo.com",
-  password: "demo123456",
-  displayName: "Admin User",
+  email: "admin@peercove.test",
+  password: "PeerCoveDemo123!",
+  displayName: "Platform Admin",
 };
 
 async function seedDemoUsers() {

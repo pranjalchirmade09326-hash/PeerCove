@@ -10,7 +10,7 @@ export async function GET() {
 
   try {
     const { request } = await createPeerCoveApiClient();
-    const data = await request("/api/v1/health");
+    const data = await request("/health");
     return NextResponse.json({
       status: "operational",
       cluster: "PeerCove Central Cluster 01",

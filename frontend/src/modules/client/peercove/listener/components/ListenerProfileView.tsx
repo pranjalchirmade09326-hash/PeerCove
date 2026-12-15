@@ -36,10 +36,11 @@ export interface ListenerProfileViewProps {
 }
 
 export function ListenerProfileView({
-  listenerName = "Aarav Sharma",
+  listenerName = "Peer Listener",
 }: ListenerProfileViewProps) {
   const { data: session } = useSession();
   const [name, setName] = useState(session?.user?.name || listenerName);
+  const [hasDbName, setHasDbName] = useState(false);
   const [bio, setBio] = useState(
     "Trained peer listener specializing in workplace boundary restoration and somatic grounding. Here to provide an empathetic, calm, and non-judgmental space."
   );
@@ -50,10 +51,27 @@ export function ListenerProfileView({
   const [isOnline, setIsOnline] = useState(true);
 
   useEffect(() => {
-    if (session?.user?.name) {
+    if (!hasDbName && session?.user?.name) {
       setName(session.user.name);
     }
-  }, [session?.user?.name]);
+  }, [session?.user?.name, hasDbName]);
+
+  useEffect(() => {
+    fetch("/api/peercove/member/profile", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        const dbName = data?.displayName || data?.display_name;
+        if (dbName && data?.source !== "fallback") {
+          setName(dbName);
+          setHasDbName(true);
+        }
+        const langs = data?.preferences?.preferred_languages;
+        if (Array.isArray(langs) && langs.length > 0) {
+          setLanguages(langs.join(", "));
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();

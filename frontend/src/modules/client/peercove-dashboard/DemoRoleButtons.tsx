@@ -21,20 +21,55 @@ const ROLE_IDS = [
   "platform-administrator",
 ] as const;
 
+const ROLE_CANONICAL_ACCOUNTS: Record<
+  string,
+  { userId: string; email: string; name: string }
+> = {
+  member: {
+    userId: "usr-demo-member-01",
+    email: "member@peercove.test",
+    name: "Priya Sharma",
+  },
+  listener: {
+    userId: "usr-demo-listener-01",
+    email: "listener@peercove.test",
+    name: "Aarav Patel",
+  },
+  "listener-supervisor": {
+    userId: "usr-demo-supervisor-01",
+    email: "supervisor@peercove.test",
+    name: "Dr. Meera Nair",
+  },
+  "safety-operations": {
+    userId: "usr-demo-safety-01",
+    email: "safety@peercove.test",
+    name: "Kavita Rao",
+  },
+  "platform-administrator": {
+    userId: "usr-demo-admin-01",
+    email: "admin@peercove.test",
+    name: "Platform Admin",
+  },
+};
+
 export function DemoRoleButtons() {
   const router = useRouter();
   const [pending, setPending] = useState<string | null>(null);
 
   async function signInAs(roleId: string) {
     setPending(roleId);
+    const canonical = ROLE_CANONICAL_ACCOUNTS[roleId];
     try {
       const res = await fetch("/api/auth/dev-login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          userId: canonical?.userId,
           role: roleId,
-          email: `${roleId}@peercove.local`,
-          name: roleId.replace(/[-_.]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
+          email: canonical?.email ?? `${roleId}@peercove.test`,
+          name:
+            canonical?.name ??
+            roleId.replace(/[-_.]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
           redirectUrl: `/peercove/${roleId}`,
         }),
       });

@@ -109,16 +109,16 @@ const INITIAL_SESSIONS: TMemberSession[] = [
 ];
 
 export function MemberAppointmentsView() {
-  const [sessions, setSessions] = useState<TMemberSession[]>(INITIAL_SESSIONS);
+  const [sessions, setSessions] = useState<TMemberSession[]>([]);
   const [filterTab, setFilterTab] = useState<"all" | "upcoming" | "completed">("all");
   const [searchQuery, setSearchQuery] = useState("");
 
   const loadLiveSessions = useCallback(async () => {
     try {
-      const res = await fetch("/api/peercove/member/conversations");
+      const res = await fetch("/api/peercove/member/conversations", { cache: "no-store" });
       if (res.ok) {
         const data = await res.json();
-        if (Array.isArray(data) && data.length > 0) {
+        if (Array.isArray(data)) {
           const mapped: TMemberSession[] = data.map((c: any) => ({
             id: c.id,
             date: c.started_at,
@@ -134,6 +134,7 @@ export function MemberAppointmentsView() {
       }
     } catch (e) {
       console.log("Peer sessions load error:", e);
+      setSessions(INITIAL_SESSIONS);
     }
   }, []);
 

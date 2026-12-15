@@ -35,18 +35,24 @@ def pathway_node(state: MindSpaceAgentState) -> dict:
     bus = state.get("user_state_bus") or {}
     mcp = MindSpaceMCPClient(timeout_seconds=0.8, max_retries=0)
     distress_level = 7 if bus.get("acute_stress_flag") else (6 if tier == 2 else 3)
+    triage_args = {
+        "concerns": state.get("primary_concerns") or ["wellbeing_support"],
+        "distress_level": distress_level,
+    }
+    if state.get("member_id"):
+        triage_args["member_id"] = state.get("member_id")
     triage_res = mcp.call_core_mcp_sync(
         "calculate_triage_score",
-        {
-            "concerns": state.get("primary_concerns") or ["wellbeing_support"],
-            "distress_level": distress_level,
-        },
+        triage_args,
         auth_token=state.get("auth_token"),
     )
     if state.get("session_id"):
+        tier_args = {"intake_id": state.get("session_id"), "care_tier": tier}
+        if state.get("member_id"):
+            tier_args["member_id"] = state.get("member_id")
         mcp.call_core_mcp_sync(
             "update_care_tier",
-            {"intake_id": state.get("session_id"), "care_tier": tier},
+            tier_args,
             auth_token=state.get("auth_token"),
         )
     computed_score = (

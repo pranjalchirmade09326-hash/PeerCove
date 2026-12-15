@@ -16,6 +16,7 @@ sys.path.insert(0, str(agents_root))
 import json
 import io
 import time
+import uuid
 import base64
 import wave
 import struct
@@ -39,10 +40,78 @@ from src.orchestrator import (
 )
 from src.nodes.voice_service import synthesize_speech, transcribe_audio
 from src.nodes.llm_client import invoke_gemini_chat
-from src.tools.mcp_client import MindSpaceMCPClient, resolve_mcp_gateway_url
-from src.auth import validate_token, validate_token_async, verify_token, AuthenticationError
+from src.tools.mcp_client import (
+    MindSpaceMCPClient,
+    resolve_mcp_gateway_url,
+    get_internal_service_headers,
+)
+from src.auth import (
+    validate_token,
+    validate_token_async,
+    verify_token,
+    AuthenticationError,
+    _is_loopback_url,
+    is_development_environment,
+    verify_internal_service_key,
+)
 from src.observability.tracer import instrument_app
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
+
+logger = logging.getLogger("peercove.agents")
+
+_PLACEHOLDER_MEMBER_IDS = {"", "member-user", "member-sanctuary"}
+
+
+def _extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
+    if not authorization or not authorization.strip():
+        return None
+    raw = authorization.strip()
+    if raw.lower().startswith("bearer "):
+        return raw[7:].strip() or ""
+    return raw
+
+
+async def _authenticate_and_resolve_member(
+    authorization: Optional[str],
+    requested_member_id: Optional[str] = None,
+    x_internal_service_key: Optional[str] = None,
+) -> Tuple[Optional[str], str]:
+    token = _extract_bearer_token(authorization)
+    is_internal_service = verify_internal_service_key(x_internal_service_key)
+    jwt_member_id: Optional[str] = None
+
+    if token is not None:
+        is_valid, sub, _claims = await validate_token_async(token)
+        if not is_valid:
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid or expired authentication token",
+            )
+        jwt_member_id = sub
+    elif not is_development_environment() and not is_internal_service:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication token required",
+        )
+
+    cleaned = (requested_member_id or "").strip()
+    if jwt_member_id and not is_internal_service:
+        is_dev_token = token is not None and (token == "dev-jwt-token" or token.startswith("dev-"))
+        if cleaned and cleaned not in _PLACEHOLDER_MEMBER_IDS and cleaned != jwt_member_id:
+            if not is_development_environment() or not is_dev_token:
+                raise HTTPException(
+                    status_code=403,
+                    detail="member_id does not match authenticated subject",
+                )
+            resolved_member_id = cleaned
+        else:
+            resolved_member_id = jwt_member_id
+    elif cleaned not in _PLACEHOLDER_MEMBER_IDS:
+        resolved_member_id = cleaned
+    else:
+        resolved_member_id = jwt_member_id or "member-sanctuary"
+
+    return token, resolved_member_id
 
 app = FastAPI(
     title="PeerCove Multi-Agent Service",
@@ -119,7 +188,7 @@ async def dispatch_safety_mcp_escalation(
     safety_case_id: Optional[str] = None,
 ) -> None:
     """Non-blocking Safety MCP escalation dispatched outside the <2ms Safety Sentinel hot path."""
-    client = MindSpaceMCPClient(timeout_seconds=1.5, max_retries=1)
+    client = MindSpaceMCPClient(timeout_seconds=6.0, max_retries=1)
     safe_reason = (reason or "crisis_signal_detected")[:300]
     try:
         await client.call_core_mcp(
@@ -170,7 +239,9 @@ async def report_agent_execution(
 ) -> None:
     """Non-blocking telemetry push to Engine 3 PostgreSQL & live SSE stream."""
     import httpx
-    orch_url = resolve_mcp_gateway_url().rsplit("/mcp/call", 1)[0] + "/api/v1/orchestration/executions"
+    core_base = resolve_mcp_gateway_url().rstrip("/").rsplit("/mcp/call", 1)[0]
+    orch_url = core_base + "/api/v1/orchestration/executions"
+    internal_headers = get_internal_service_headers()
     payload = {
         "session_id": session_id,
         "member_id": member_id or "member-sanctuary",
@@ -186,9 +257,11 @@ async def report_agent_execution(
         "source_channel": source_channel,
     }
     try:
-        async with httpx.AsyncClient(timeout=1.5) as client:
-            await client.post(orch_url, json=payload)
-            cp_url = resolve_mcp_gateway_url().rsplit("/mcp/call", 1)[0] + f"/api/v1/orchestration/checkpoints/{session_id}"
+        async with httpx.AsyncClient(timeout=5.0, trust_env=not _is_loopback_url(orch_url)) as client:
+            res_exec = await client.post(orch_url, json=payload, headers=internal_headers)
+            if res_exec.status_code >= 400:
+                logger.warning(f"[orchestration-telemetry] executions POST {res_exec.status_code}: {res_exec.text[:200]}")
+            cp_url = core_base + f"/api/v1/orchestration/checkpoints/{session_id}"
             cp_state = {
                 "session_id": session_id,
                 "member_id": member_id or "member-sanctuary",
@@ -201,8 +274,9 @@ async def report_agent_execution(
                 "saga_status": final_state.get("saga_status"),
                 "messages": list(final_state.get("messages", []))[-12:],
             }
-            await client.put(
+            res_cp = await client.put(
                 cp_url,
+                headers=internal_headers,
                 json={
                     "member_id": member_id or "member-sanctuary",
                     "state_json": cp_state,
@@ -211,8 +285,10 @@ async def report_agent_execution(
                     "active_tier": int(final_state.get("active_tier", 1)),
                 },
             )
+            if res_cp.status_code >= 400:
+                logger.warning(f"[orchestration-telemetry] checkpoint PUT {res_cp.status_code}: {res_cp.text[:200]}")
     except Exception as exc:
-        logger.debug(f"[orchestration-telemetry] skipped: {exc}")
+        logger.warning(f"[orchestration-telemetry] skipped: {exc}")
 
 
 @app.get("/api/v1/mcp/tools")
@@ -222,10 +298,19 @@ async def list_mcp_tools_proxy():
     return {"tools": tools, "count": len(tools)}
 
 @app.post("/api/v1/sagas/{session_id}/resume")
-async def resume_saga_endpoint(session_id: str, req: SagaResumeRequest):
+async def resume_saga_endpoint(
+    session_id: str,
+    req: SagaResumeRequest,
+    authorization: Optional[str] = Header(None),
+    x_internal_service_key: Optional[str] = Header(None, alias="X-Internal-Service-Key"),
+):
     """Rehydrates a suspended listener-matching saga checkpoint upon human acceptance."""
+    await _authenticate_and_resolve_member(
+        authorization, None, x_internal_service_key=x_internal_service_key
+    )
     try:
-        updated_state = resume_listener_saga(
+        updated_state = await asyncio.to_thread(
+            resume_listener_saga,
             session_id=session_id,
             listener_id=req.listener_id,
             listener_name=req.listener_name,
@@ -250,22 +335,29 @@ async def resume_saga_endpoint(session_id: str, req: SagaResumeRequest):
         raise HTTPException(status_code=404, detail=str(e))
 
 @app.post("/api/v1/chat")
-async def chat_endpoint(req: ChatRequest, authorization: Optional[str] = Header(None)):
+async def chat_endpoint(
+    req: ChatRequest,
+    authorization: Optional[str] = Header(None),
+    x_internal_service_key: Optional[str] = Header(None, alias="X-Internal-Service-Key"),
+):
     """Primary chat endpoint executing the LangGraph multi-agent cycle."""
-    token = authorization.replace("Bearer ", "") if authorization else None
+    token, resolved_member_id = await _authenticate_and_resolve_member(
+        authorization, req.member_id, x_internal_service_key=x_internal_service_key
+    )
 
     initial_state = build_initial_state(
         session_id=req.session_id,
-        member_id=req.member_id,
+        member_id=resolved_member_id,
         messages=req.messages,
         auth_token=token,
         active_tier=req.active_tier or 1,
     )
 
     # Execute the Multi-Agent State Machine with session thread_id checkpointing
-    final_state = orchestrator_app.invoke(
+    final_state = await asyncio.to_thread(
+        orchestrator_app.invoke,
         initial_state,
-        config={"configurable": {"thread_id": req.session_id}},
+        {"configurable": {"thread_id": req.session_id}},
     )
     latest_reply = final_state["messages"][-1]
     is_crisis = bool(final_state.get("is_crisis", False))
@@ -275,7 +367,7 @@ async def chat_endpoint(req: ChatRequest, authorization: Optional[str] = Header(
     asyncio.create_task(
         report_agent_execution(
             session_id=req.session_id,
-            member_id=req.member_id,
+            member_id=resolved_member_id,
             active_node=active_node,
             final_state=final_state,
             source_channel="chat",
@@ -288,7 +380,7 @@ async def chat_endpoint(req: ChatRequest, authorization: Optional[str] = Header(
         )
         asyncio.create_task(
             dispatch_safety_mcp_escalation(
-                member_id=req.member_id,
+                member_id=resolved_member_id,
                 reason=last_user_msg,
                 source_channel="chat",
                 auth_token=token,
@@ -313,20 +405,24 @@ async def chat_endpoint(req: ChatRequest, authorization: Optional[str] = Header(
         "a2ui_surface": final_state.get("a2ui_surface"),
     }
 
-logger = logging.getLogger("peercove.agents")
-
 # Global in-memory multi-turn session cache
 SESSION_MEMORIES: Dict[str, List[Dict[str, str]]] = {}
 
 @app.post("/api/agent/intake")
-async def intake_stream_endpoint(req: IntakeRequest, authorization: Optional[str] = Header(None)):
+async def intake_stream_endpoint(
+    req: IntakeRequest,
+    authorization: Optional[str] = Header(None),
+    x_internal_service_key: Optional[str] = Header(None, alias="X-Internal-Service-Key"),
+):
     """
     Direct endpoint for Next.js frontend proxy (INTAKE_AGENT_URL).
     Supports token streaming back to MemberDashboardView with full multi-turn conversational memory,
     emitting standards-compliant SSE (text_delta, agent_end, error) chunks matching parseChunkLine().
     """
-    token = authorization.replace("Bearer ", "") if authorization else None
-    sess_id = req.session_id or f"sess-{int(asyncio.get_event_loop().time() * 1000)}"
+    token, resolved_member_id = await _authenticate_and_resolve_member(
+        authorization, req.member_id, x_internal_service_key=x_internal_service_key
+    )
+    sess_id = req.session_id or f"sess-{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}"
 
     # Retrieve or initialize conversation history for this session
     history = SESSION_MEMORIES.get(sess_id, [])
@@ -335,18 +431,18 @@ async def intake_stream_endpoint(req: IntakeRequest, authorization: Optional[str
     # If the LangGraph checkpointer already holds turns for this thread_id, pass only
     # the new user message because MindSpaceAgentState.messages uses operator.add.
     config = {"configurable": {"thread_id": sess_id}}
-    existing_snapshot = orchestrator_app.get_state(config)
+    existing_snapshot = await asyncio.to_thread(orchestrator_app.get_state, config)
     has_checkpoint = bool(existing_snapshot and existing_snapshot.values and existing_snapshot.values.get("messages"))
-    if not has_checkpoint:
+    if not has_checkpoint and req.session_id:
         restored_cp = await asyncio.to_thread(load_checkpoint_from_engine3, sess_id)
         if restored_cp and restored_cp.get("messages"):
-            orchestrator_app.update_state(config, restored_cp)
+            await asyncio.to_thread(orchestrator_app.update_state, config, restored_cp)
             has_checkpoint = True
     turn_messages = [{"role": "user", "content": req.message}] if has_checkpoint else list(history)
 
     initial_state = build_initial_state(
         session_id=sess_id,
-        member_id=req.member_id or "member-sanctuary",
+        member_id=resolved_member_id,
         messages=turn_messages,
         auth_token=token,
     )
@@ -373,7 +469,7 @@ async def intake_stream_endpoint(req: IntakeRequest, authorization: Optional[str
         asyncio.create_task(
             report_agent_execution(
                 session_id=sess_id,
-                member_id=req.member_id or "member-sanctuary",
+                member_id=resolved_member_id,
                 active_node=active_node,
                 final_state=final_state,
                 source_channel="intake_sse",
@@ -382,7 +478,7 @@ async def intake_stream_endpoint(req: IntakeRequest, authorization: Optional[str
         if is_crisis:
             asyncio.create_task(
                 dispatch_safety_mcp_escalation(
-                    member_id=req.member_id or "member-sanctuary",
+                    member_id=resolved_member_id,
                     reason=req.message,
                     source_channel="intake_sse",
                     auth_token=token,
@@ -421,7 +517,7 @@ async def intake_stream_endpoint(req: IntakeRequest, authorization: Optional[str
                     "data": {"content": token_text}
                 })
                 yield f"data: {delta_payload}\n\n"
-                await asyncio.sleep(0.02)
+                await asyncio.sleep(0.004)
 
             if a2ui_surface:
                 surface_payload = json.dumps({
@@ -476,19 +572,18 @@ async def voice_synthesize_endpoint(req: VoiceSynthesizeRequest):
     return result
 
 @app.post("/api/v1/voice/transcribe")
-async def voice_transcribe_endpoint(request: Request, authorization: Optional[str] = Header(None)):
+async def voice_transcribe_endpoint(
+    request: Request,
+    authorization: Optional[str] = Header(None),
+    x_internal_service_key: Optional[str] = Header(None, alias="X-Internal-Service-Key"),
+):
     """
     Transcribes user spoken voice audio into text using Sarvam STT with Google Gemini multimodal fallback.
     Accepts both multipart/form-data and raw binary audio bodies with arbitrary audio/webm, audio/wav, or audio/ogg MIME types.
     """
-    if authorization and authorization.strip():
-        token = authorization.replace("Bearer ", "").strip()
-        try:
-            valid, member_id, _ = await validate_token_async(token)
-            if not valid:
-                raise HTTPException(status_code=401, detail="Invalid or expired authentication token")
-        except AuthenticationError as e:
-            raise HTTPException(status_code=401, detail=str(e))
+    await _authenticate_and_resolve_member(
+        authorization, None, x_internal_service_key=x_internal_service_key
+    )
 
     content_type = request.headers.get("content-type", "")
     audio_bytes = b""
@@ -496,7 +591,7 @@ async def voice_transcribe_endpoint(request: Request, authorization: Optional[st
 
     if "multipart/form-data" in content_type:
         form = await request.form()
-        uploaded_file = form.get("file")
+        uploaded_file = form.get("file") or form.get("audio")
         if uploaded_file and hasattr(uploaded_file, "read"):
             audio_bytes = await uploaded_file.read()
             mime_type = getattr(uploaded_file, "content_type", "audio/webm") or "audio/webm"
@@ -546,15 +641,24 @@ async def voice_websocket_endpoint(websocket: WebSocket):
       - Crisis voice response synthesis with Tele-MANAS (14416) emergency audio.
     """
     # 1. Authenticate WebSocket connection
-    token = websocket.query_params.get("token")
+    token = websocket.query_params.get("token") or _extract_bearer_token(
+        websocket.headers.get("authorization")
+    )
     is_valid, member_id, claims = await validate_token_async(token)
     if not is_valid:
         logger.warning("[ws/audio] Unauthorized connection attempt rejected (missing or invalid token)")
+        await websocket.accept()
+        await websocket.send_json({
+            "type": "error",
+            "code": 4401,
+            "detail": "Unauthorized: Valid authentication token required",
+        })
         await websocket.close(code=4401, reason="Unauthorized: Valid authentication token required")
         return
 
     await websocket.accept()
-    sess_id = f"voice-sess-{int(asyncio.get_event_loop().time() * 1000)}"
+    sess_id = f"voice-sess-{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}"
+    ws_config = {"configurable": {"thread_id": sess_id}}
     session_history: List[Dict[str, str]] = []
 
     # 2. Send greeting phase
@@ -658,31 +762,57 @@ async def voice_websocket_endpoint(websocket: WebSocket):
                         await websocket.send_json({"type": "transcript", "text": transcript})
                         await websocket.send_json({"type": "status", "status": "thinking"})
 
-                        # Construct MindSpaceAgentState according to schema
+                        # Construct MindSpaceAgentState without duplicating checkpointed history
+                        existing_snapshot = await asyncio.to_thread(orchestrator_app.get_state, ws_config)
+                        has_checkpoint = bool(
+                            existing_snapshot
+                            and existing_snapshot.values
+                            and existing_snapshot.values.get("messages")
+                        )
+                        turn_messages = (
+                            [{"role": "user", "content": transcript}]
+                            if has_checkpoint
+                            else list(session_history) + [{"role": "user", "content": transcript}]
+                        )
                         initial_state = build_initial_state(
                             session_id=sess_id,
                             member_id=member_id or "member-sanctuary",
-                            messages=list(session_history) + [{"role": "user", "content": transcript}],
+                            messages=turn_messages,
                             auth_token=token,
                         )
 
+                        final_state: Optional[Dict[str, Any]] = None
                         try:
-                            # Execute LangGraph asynchronously via worker thread
-                            final_state = await asyncio.to_thread(orchestrator_app.invoke, initial_state)
+                            # Execute LangGraph asynchronously via worker thread with session thread_id
+                            final_state = await asyncio.to_thread(
+                                orchestrator_app.invoke,
+                                initial_state,
+                                ws_config,
+                            )
                             latest_reply = final_state["messages"][-1]
                             reply = latest_reply.get("content", "I am holding space for you.")
                             is_crisis = bool(final_state.get("is_crisis", False))
                         except Exception as e:
                             logger.error(f"[ws/audio] LangGraph execution error: {e}", exc_info=True)
+                            final_state = None
                             reply = "Thank you for sharing. I am here listening to you with empathy and care."
                             is_crisis = False
 
                         session_history.append({"role": "user", "content": transcript})
                         session_history.append({"role": "assistant", "content": reply})
 
+                        safety_case_id = (
+                            final_state.get("safety_case_id") if isinstance(final_state, dict) else None
+                        )
+                        active_tier = (
+                            int(final_state.get("active_tier", 1))
+                            if isinstance(final_state, dict)
+                            else 1
+                        )
+
                         # Spoken guidance synthesis (TTS)
                         spoken_text = reply
-                        if "final_state" in locals() and isinstance(final_state, dict):
+                        if isinstance(final_state, dict):
                             asyncio.create_task(
                                 report_agent_execution(
                                     session_id=sess_id,
@@ -699,7 +829,7 @@ async def voice_websocket_endpoint(websocket: WebSocket):
                                     reason=transcript,
                                     source_channel="voice_ws",
                                     auth_token=token,
-                                    safety_case_id=final_state.get("safety_case_id") if "final_state" in locals() else None,
+                                    safety_case_id=safety_case_id,
                                 )
                             )
                             spoken_text = (
@@ -726,8 +856,8 @@ async def voice_websocket_endpoint(websocket: WebSocket):
                             "text": reply,
                             "audio": audio_b64,
                             "is_crisis": is_crisis,
-                            "safety_case_id": final_state.get("safety_case_id") if "final_state" in locals() else None,
-                            "active_tier": int(final_state.get("active_tier", 1)) if "final_state" in locals() else 1,
+                            "safety_case_id": safety_case_id,
+                            "active_tier": active_tier,
                         })
                         await websocket.send_json({"type": "status", "status": "ready"})
             elif "text" in message and message["text"]:
@@ -744,28 +874,54 @@ async def voice_websocket_endpoint(websocket: WebSocket):
                         await websocket.send_json({"type": "transcript", "text": user_text})
                         await websocket.send_json({"type": "status", "status": "thinking"})
 
+                        existing_snapshot = await asyncio.to_thread(orchestrator_app.get_state, ws_config)
+                        has_checkpoint = bool(
+                            existing_snapshot
+                            and existing_snapshot.values
+                            and existing_snapshot.values.get("messages")
+                        )
+                        turn_messages = (
+                            [{"role": "user", "content": user_text}]
+                            if has_checkpoint
+                            else list(session_history) + [{"role": "user", "content": user_text}]
+                        )
                         initial_state = build_initial_state(
                             session_id=sess_id,
                             member_id=member_id or "member-sanctuary",
-                            messages=list(session_history) + [{"role": "user", "content": user_text}],
+                            messages=turn_messages,
                             auth_token=token,
                         )
 
+                        final_state: Optional[Dict[str, Any]] = None
                         try:
-                            final_state = await asyncio.to_thread(orchestrator_app.invoke, initial_state)
+                            final_state = await asyncio.to_thread(
+                                orchestrator_app.invoke,
+                                initial_state,
+                                ws_config,
+                            )
                             latest_reply = final_state["messages"][-1]
                             reply = latest_reply.get("content", "I am holding space for you.")
                             is_crisis = bool(final_state.get("is_crisis", False))
                         except Exception as e:
                             logger.error(f"[ws/audio] Text frame LangGraph error: {e}", exc_info=True)
+                            final_state = None
                             reply = "Thank you for sharing. I am here listening to you with empathy and care."
                             is_crisis = False
 
                         session_history.append({"role": "user", "content": user_text})
                         session_history.append({"role": "assistant", "content": reply})
 
+                        safety_case_id = (
+                            final_state.get("safety_case_id") if isinstance(final_state, dict) else None
+                        )
+                        active_tier = (
+                            int(final_state.get("active_tier", 1))
+                            if isinstance(final_state, dict)
+                            else 1
+                        )
+
                         spoken_text = reply
-                        if "final_state" in locals() and isinstance(final_state, dict):
+                        if isinstance(final_state, dict):
                             asyncio.create_task(
                                 report_agent_execution(
                                     session_id=sess_id,
@@ -782,7 +938,7 @@ async def voice_websocket_endpoint(websocket: WebSocket):
                                     reason=user_text,
                                     source_channel="voice_ws_text",
                                     auth_token=token,
-                                    safety_case_id=final_state.get("safety_case_id") if "final_state" in locals() else None,
+                                    safety_case_id=safety_case_id,
                                 )
                             )
                             spoken_text = (
@@ -805,8 +961,8 @@ async def voice_websocket_endpoint(websocket: WebSocket):
                             "text": reply,
                             "audio": audio_b64,
                             "is_crisis": is_crisis,
-                            "safety_case_id": final_state.get("safety_case_id") if "final_state" in locals() else None,
-                            "active_tier": int(final_state.get("active_tier", 1)) if "final_state" in locals() else 1,
+                            "safety_case_id": safety_case_id,
+                            "active_tier": active_tier,
                         })
                         await websocket.send_json({"type": "status", "status": "ready"})
                 except Exception as e:

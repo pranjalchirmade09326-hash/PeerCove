@@ -74,33 +74,33 @@ const MOCK_RECORDS: TMemberRecordItem[] = [
 ];
 
 export function MemberRecordsView() {
-  const [records, setRecords] = useState<TMemberRecordItem[]>(MOCK_RECORDS);
+  const [records, setRecords] = useState<TMemberRecordItem[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedRecord, setSelectedRecord] = useState<TMemberRecordItem | null>(null);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
 
   useEffect(() => {
-    fetch("/api/peercove/member/conversations")
+    fetch("/api/peercove/member/conversations", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (Array.isArray(data) && data.length > 0) {
+        if (Array.isArray(data)) {
           const completed = data.filter((c: any) => c.status === "completed");
-          if (completed.length > 0) {
-            const mapped: TMemberRecordItem[] = completed.map((c: any) => ({
-              id: c.id,
-              title: `Session Summary — ${c.note || "Peer Reflection"}`,
-              type: "Session SOAP Summary",
-              date: c.started_at,
-              listener: c.listener_name || "Verified Peer Listener",
-              tier: "Tier 1: Mild Distress",
-              sentimentScore: "Sentiment: Reflective & Calmer",
-              keyThemes: ["Mindfulness check-in", "Active listening", "Grounding"],
-            }));
-            setRecords([...mapped, ...MOCK_RECORDS]);
-          }
+          const mapped: TMemberRecordItem[] = completed.map((c: any) => ({
+            id: c.id,
+            title: `Session Summary — ${c.note || "Peer Reflection"}`,
+            type: "Session SOAP Summary",
+            date: c.started_at,
+            listener: c.listener_name || "Verified Peer Listener",
+            tier: "Tier 1: Mild Distress",
+            sentimentScore: "Sentiment: Reflective & Calmer",
+            keyThemes: ["Mindfulness check-in", "Active listening", "Grounding"],
+          }));
+          setRecords(mapped);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        setRecords(MOCK_RECORDS);
+      });
   }, []);
 
   const filtered = records.filter(

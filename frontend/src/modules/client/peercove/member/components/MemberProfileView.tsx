@@ -50,21 +50,32 @@ export function MemberProfileView({
   const [shareIntakeSummaries, setShareIntakeSummaries] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
 
+  const [hasDbProfile, setHasDbProfile] = useState(false);
+
   useEffect(() => {
-    if (authSession?.user?.name) {
+    if (!hasDbProfile && authSession?.user?.name) {
       setDisplayName(authSession.user.name);
     }
     if (authSession?.user?.email) {
       setEmail(authSession.user.email);
     }
-  }, [authSession?.user?.name, authSession?.user?.email]);
+  }, [authSession?.user?.name, authSession?.user?.email, hasDbProfile]);
 
   useEffect(() => {
-    fetch("/api/peercove/member/profile")
+    fetch("/api/peercove/member/profile", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if ((data?.displayName || data?.display_name) && !authSession?.user?.name) {
-          setDisplayName(data.displayName || data.display_name);
+        if (!data) return;
+        const dbName = data.displayName || data.display_name;
+        if (dbName && data.source !== "fallback") {
+          setDisplayName(dbName);
+          setHasDbProfile(true);
+        } else if (dbName && !authSession?.user?.name) {
+          setDisplayName(dbName);
+        }
+        const langs = data.preferences?.preferred_languages;
+        if (Array.isArray(langs) && langs.length > 0) {
+          setLanguages(langs.join(", "));
         }
       })
       .catch(() => {});

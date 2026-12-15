@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, Query, Body
-from app.core.security import get_current_user_id, list_kms_keys, rotate_kms_key
+from app.core.security import get_current_user_id, list_kms_keys, require_role, rotate_kms_key
 from app.services.operations_service import OperationsService, get_operations_service
 from typing import Dict, Any
 
@@ -16,12 +16,7 @@ async def get_listener_profile(
     return await service.get_listener_profile(user_id)
 
 
-@router.post("/listeners/me/toggle-active")
-async def toggle_listener_active(
-    user_id: str = Depends(get_current_user_id),
-    service: OperationsService = Depends(get_operations_service),
-):
-    return await service.toggle_listener_active(user_id)
+# NOTE: POST /listeners/me/toggle-active is canonically served by app.routers.peer.toggle_listener_active
 
 
 @router.post("/listeners/me/profile")
@@ -70,6 +65,7 @@ async def add_listener_availability(
 
 @router.get("/operations/supervisor/listeners")
 async def get_supervisor_listeners(
+    _: str = Depends(require_role(["listener_supervisor", "platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     return await service.get_supervisor_listeners()
@@ -77,6 +73,7 @@ async def get_supervisor_listeners(
 
 @router.get("/operations/supervisor/training-records")
 async def get_supervisor_training_records(
+    _: str = Depends(require_role(["listener_supervisor", "platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     return await service.get_supervisor_training_records()
@@ -84,6 +81,7 @@ async def get_supervisor_training_records(
 
 @router.get("/operations/supervisor/conduct-reports")
 async def get_supervisor_conduct_reports(
+    _: str = Depends(require_role(["listener_supervisor", "platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     return await service.get_supervisor_conduct_reports()
@@ -111,6 +109,7 @@ async def create_conduct_report(
 async def update_conduct_report(
     report_id: str,
     payload: Dict[str, Any] = Body(...),
+    _: str = Depends(require_role(["listener_supervisor", "platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     return await service.update_conduct_report(report_id, payload)
@@ -118,6 +117,7 @@ async def update_conduct_report(
 
 @router.get("/operations/supervisor/assignments")
 async def get_supervisor_assignments(
+    _: str = Depends(require_role(["listener_supervisor", "platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     return await service.get_supervisor_assignments()
@@ -127,6 +127,7 @@ async def get_supervisor_assignments(
 async def create_supervisor_assignment(
     payload: Dict[str, Any] = Body(...),
     user_id: str = Depends(get_current_user_id),
+    _: str = Depends(require_role(["listener_supervisor", "platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     return await service.create_supervisor_assignment(user_id, payload)
@@ -145,6 +146,7 @@ async def get_safety_resources(
 
 @router.get("/operations/safety/cases")
 async def get_safety_cases(
+    _: str = Depends(require_role(["safety_operations_specialist", "platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     return await service.get_safety_cases()
@@ -153,6 +155,7 @@ async def get_safety_cases(
 @router.post("/operations/safety/cases")
 async def create_safety_case(
     payload: Dict[str, Any] = Body(...),
+    _: str = Depends(require_role(["safety_operations_specialist", "platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     return await service.create_safety_case(payload)
@@ -161,6 +164,7 @@ async def create_safety_case(
 @router.get("/operations/safety/cases/{case_id}/actions")
 async def get_safety_case_actions(
     case_id: str,
+    _: str = Depends(require_role(["safety_operations_specialist", "platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     return await service.get_safety_case_actions(case_id)
@@ -171,6 +175,7 @@ async def create_safety_case_action(
     case_id: str,
     payload: Dict[str, Any] = Body(...),
     user_id: str = Depends(get_current_user_id),
+    _: str = Depends(require_role(["safety_operations_specialist", "platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     return await service.create_safety_case_action(case_id, user_id, payload)
@@ -180,6 +185,7 @@ async def create_safety_case_action(
 async def update_safety_case(
     case_id: str,
     payload: Dict[str, Any] = Body(...),
+    _: str = Depends(require_role(["safety_operations_specialist", "platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     return await service.update_safety_case(case_id, payload)
@@ -187,6 +193,7 @@ async def update_safety_case(
 
 @router.get("/operations/safety/followups")
 async def get_safety_followups(
+    _: str = Depends(require_role(["safety_operations_specialist", "platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     return await service.get_safety_followups()
@@ -196,6 +203,7 @@ async def get_safety_followups(
 async def update_safety_followup(
     id: str,
     payload: Dict[str, Any] = Body(...),
+    _: str = Depends(require_role(["safety_operations_specialist", "platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     return await service.update_safety_followup(id, payload)
@@ -205,6 +213,7 @@ async def update_safety_followup(
 
 @router.get("/admin/roles")
 async def get_admin_roles(
+    _: str = Depends(require_role(["platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     return await service.get_admin_roles()
@@ -214,6 +223,7 @@ async def get_admin_roles(
 async def assign_admin_role(
     payload: Dict[str, Any] = Body(...),
     user_id: str = Depends(get_current_user_id),
+    _: str = Depends(require_role(["platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     return await service.assign_admin_role(user_id, payload)
@@ -223,19 +233,23 @@ async def assign_admin_role(
 async def revoke_admin_role(
     role_id: str,
     user_id: str = Depends(get_current_user_id),
+    _: str = Depends(require_role(["platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     return await service.revoke_admin_role(role_id, user_id)
 
 
 @router.get("/admin/kms/keys")
-async def get_kms_keys():
+async def get_kms_keys(
+    _: str = Depends(require_role(["platform_administrator"])),
+):
     return {"keys": list_kms_keys()}
 
 
 @router.post("/admin/kms/rotate")
 async def rotate_kms(
     user_id: str = Depends(get_current_user_id),
+    _: str = Depends(require_role(["platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     res = rotate_kms_key()
@@ -257,6 +271,7 @@ async def rotate_kms(
 
 @router.get("/admin/workflow-definitions")
 async def get_workflow_definitions(
+    _: str = Depends(require_role(["platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     return await service.get_workflow_definitions()
@@ -264,6 +279,7 @@ async def get_workflow_definitions(
 
 @router.get("/admin/workflow-executions")
 async def get_workflow_executions(
+    _: str = Depends(require_role(["platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     return await service.get_workflow_executions()
@@ -271,6 +287,7 @@ async def get_workflow_executions(
 
 @router.get("/admin/workflow-tasks")
 async def get_workflow_tasks(
+    _: str = Depends(require_role(["platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     return await service.get_workflow_tasks()
@@ -278,6 +295,7 @@ async def get_workflow_tasks(
 
 @router.get("/admin/notifications")
 async def get_admin_notifications(
+    _: str = Depends(require_role(["platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     return await service.get_admin_notifications()
@@ -285,6 +303,7 @@ async def get_admin_notifications(
 
 @router.get("/admin/self-help/content")
 async def get_admin_self_help_content(
+    _: str = Depends(require_role(["platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     return await service.get_admin_self_help_content()
@@ -292,6 +311,7 @@ async def get_admin_self_help_content(
 
 @router.get("/admin/outbox-events")
 async def get_admin_outbox_events(
+    _: str = Depends(require_role(["platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     return await service.get_admin_outbox_events()
@@ -299,6 +319,7 @@ async def get_admin_outbox_events(
 
 @router.get("/admin/audit-events")
 async def get_admin_audit_events(
+    _: str = Depends(require_role(["platform_administrator"])),
     service: OperationsService = Depends(get_operations_service),
 ):
     return await service.get_admin_audit_events()

@@ -22,8 +22,11 @@ Key Responsibilities:
      * Progressive Muscle Relaxation (shoulders, jaw, hands)
    - Explain the exercises clearly and invite them to do it step-by-step with you.
 
-3. Universal Linguistic Adaptability:
-   - Automatically detect and seamlessly match any language, script, or dialect the user uses (English, Hindi, Hinglish, Marathi, Tamil, Telugu, Bengali, Gujarati, Kannada, Malayalam, Punjabi, Urdu, Spanish, French, Arabic, etc.) with authentic phrasing and emotional warmth.
+3. Strict Linguistic Adaptability:
+   - If the user writes or speaks in English, reply strictly and exclusively in English only (do not mix in Hindi or Hinglish words).
+   - If the user writes or speaks in Hindi (Devanagari), reply strictly and exclusively in Hindi (Devanagari) only (do not mix in English).
+   - If the user writes in Hinglish (Romanized Hindi), reply naturally in Hindi/Hinglish without switching to English.
+   - For any other language, reply strictly in that exact language and script with authentic phrasing and emotional warmth.
 
 4. Non-Clinical Wellbeing Safeguards:
    - Provide non-judgmental space and non-clinical grounding. Do not diagnose or prescribe medications.
@@ -39,13 +42,16 @@ def companion_node(state: MindSpaceAgentState) -> Dict[str, Any]:
             break
 
     if last_user_msg and state.get("session_id"):
+        mcp_args: Dict[str, Any] = {
+            "intake_id": state.get("session_id"),
+            "question_id": f"companion-{len(messages)}",
+            "response": last_user_msg[:500],
+        }
+        if state.get("member_id"):
+            mcp_args["member_id"] = state.get("member_id")
         MindSpaceMCPClient(timeout_seconds=0.8, max_retries=0).call_core_mcp_sync(
             "record_intake_response",
-            {
-                "intake_id": state.get("session_id"),
-                "question_id": f"companion-{len(messages)}",
-                "response": last_user_msg[:500],
-            },
+            mcp_args,
             auth_token=state.get("auth_token"),
         )
 

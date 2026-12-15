@@ -103,6 +103,7 @@ def test_supervisor_training_reviews_query_and_verification():
     """Verify get_training_reviews queries DB and verify_training_review updates state and logs AuditEvent."""
     async def _test():
         mock_db = AsyncMock()
+        mock_db.add = MagicMock()
 
         lp = ListenerProfile(id=uuid.uuid4(), user_id="usr-demo-listener-01")
         mp = MemberProfile(user_id="usr-demo-listener-01", display_name="Jordan Lee")
@@ -148,6 +149,7 @@ def test_supervisor_conduct_report_resolution():
     """Verify resolve_conduct_report updates report_state, resolvedAt, and persists AuditEvent."""
     async def _test():
         mock_db = AsyncMock()
+        mock_db.add = MagicMock()
 
         cr = ConductReport(
             id=uuid.uuid4(),
@@ -211,6 +213,7 @@ def test_safety_create_case_action_persistence():
     """Verify create_safety_case_action inserts SafetyCaseAction and writes AuditEvent."""
     async def _test():
         mock_db = AsyncMock()
+        mock_db.add = MagicMock()
 
         case_id = uuid.uuid4()
         case = SafetyCase(
@@ -250,6 +253,7 @@ def test_safety_update_case_state_and_priority():
     """Verify update_safety_case updates case_state, priority_code, resolution, and logs AuditEvent."""
     async def _test():
         mock_db = AsyncMock()
+        mock_db.add = MagicMock()
 
         case_id = uuid.uuid4()
         case = SafetyCase(
@@ -376,6 +380,7 @@ def test_admin_role_assignment_and_revocation():
     """Verify assign_admin_role creates RoleAssignment and revoke_admin_role revokes it."""
     async def _test():
         mock_db = AsyncMock()
+        mock_db.add = MagicMock()
 
         p_mock = MagicMock()
         p_mock.scalar_one_or_none.return_value = AppPrincipal(user_id="usr-new-01", account_state="active")

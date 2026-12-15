@@ -932,9 +932,15 @@ class OperationsService(BaseService):
         return [
             {
                 "id": str(r.id),
+                "privacy_request_id": str(r.id),
+                "user_id": r.member_id,
                 "memberId": r.member_id,
+                "request_type": r.request_type,
                 "requestType": r.request_type,
+                "status": r.request_state,
                 "requestState": r.request_state,
+                "reason": r.decision_reason,
+                "requested_at": r.requested_at.isoformat(),
                 "requestedAt": r.requested_at.isoformat(),
                 "fulfilledAt": r.fulfilled_at.isoformat() if r.fulfilled_at else None,
                 "decisionReason": r.decision_reason,
@@ -943,15 +949,27 @@ class OperationsService(BaseService):
         ]
 
     async def create_privacy_request(self, user_id: str, payload: Dict[str, Any]) -> dict:
+        await self.ensure_principal(user_id)
+        req_type = payload.get("requestType") or payload.get("request_type") or "export_data"
+        reason = payload.get("reason") or payload.get("decision_reason")
         pr = PrivacyRequest(
             member_id=user_id,
-            request_type=payload.get("requestType", "export_data"),
-            request_state="submitted"
+            request_type=req_type,
+            request_state="submitted",
+            decision_reason=reason,
         )
         self.db.add(pr)
         await self.db.commit()
         await self.db.refresh(pr)
-        return {"status": "submitted", "id": str(pr.id)}
+        return {
+            "status": "submitted",
+            "id": str(pr.id),
+            "privacy_request_id": str(pr.id),
+            "user_id": pr.member_id,
+            "request_type": pr.request_type,
+            "reason": pr.decision_reason,
+            "requested_at": pr.requested_at.isoformat() if pr.requested_at else None,
+        }
 
     def get_session_policy(self) -> dict:
         return {

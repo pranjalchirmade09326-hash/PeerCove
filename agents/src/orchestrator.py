@@ -28,6 +28,8 @@ from src.nodes.followup_agent import followup_node
 from src.nodes.llm_client import _detect_language
 from src.tools.code_executor import compute_wellbeing_metrics
 from src.tools.core_tools import fetch_member_history
+from src.tools.mcp_client import get_internal_service_headers, resolve_mcp_gateway_url
+from src.auth import _is_loopback_url
 from src.guardrails.safety_filter import output_guardrail_node
 from src.a2ui.surface_composer import a2ui_composer_node
 from src.memory.jevgate import jevgate_memory_node, memory_store
@@ -65,6 +67,8 @@ def build_initial_state(
         "intent": "",
         "guardrail_status": "ok",
         "a2ui_surface": None,
+        "active_node": "",
+        "sentinel_latency_ms": 0.0,
         "next_node": "",
     }
 
@@ -205,6 +209,7 @@ def route_next_node(state: MindSpaceAgentState) -> str:
         k in last_user_text
         for k in [
             "breathe",
+            "breathing",
             "grounding",
             "journal",
             "reflection",
@@ -317,11 +322,8 @@ orchestrator_app = graph_builder.compile(checkpointer=checkpointer)
 
 
 def _checkpoint_api_base() -> str:
-    gateway = os.getenv(
-        "MCP_GATEWAY_URL",
-        f"{os.getenv('CORE_API_URL', 'http://localhost:8080').rstrip('/')}/mcp/call",
-    )
-    return gateway.rsplit("/mcp/call", 1)[0] + "/api/v1/orchestration/checkpoints"
+    gateway = resolve_mcp_gateway_url()
+    return gateway.rstrip("/").rsplit("/mcp/call", 1)[0] + "/api/v1/orchestration/checkpoints"
 
 
 def load_checkpoint_from_engine3(session_id: str) -> Optional[Dict[str, Any]]:
@@ -330,8 +332,9 @@ def load_checkpoint_from_engine3(session_id: str) -> Optional[Dict[str, Any]]:
         import httpx
 
         url = f"{_checkpoint_api_base()}/{session_id}"
-        with httpx.Client(timeout=1.2) as client:
-            res = client.get(url)
+        headers = get_internal_service_headers()
+        with httpx.Client(timeout=1.2, trust_env=not _is_loopback_url(url)) as client:
+            res = client.get(url, headers=headers)
             if res.status_code == 200:
                 data = res.json()
                 if data.get("found") and isinstance(data.get("state_json"), dict):

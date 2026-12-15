@@ -172,8 +172,8 @@ export function MemberSessionRoomModal({
   const [syncToJournal, setSyncToJournal] = useState(true);
   const [isSubmittingReflection, setIsSubmittingReflection] = useState(false);
 
-  const listenerName = session?.listenerName || "Priya Verma (Empathetic)";
-  const listenerShortName = listenerName.split(" ")[0] || "Priya";
+  const listenerName = session?.listenerName || "Verified Peer Listener";
+  const listenerShortName = listenerName.split(" ")[0] || "Listener";
   const [resolvedUserId, setResolvedUserId] = useState(session?.memberId || "usr-demo-member-01");
   const currentUserId = session?.memberId || resolvedUserId;
 

@@ -7,10 +7,15 @@ Provides:
 4. FastAPI dependency overrides for get_db and get_current_user_id.
 5. Baseline database seeding fixture for personas (Member, Listeners, Supervisors).
 """
+import os
 import pytest
 import sqlite3
 import json
 import uuid
+
+# Ensure offline unit tests run in non-production mode regardless of .env
+os.environ["ENVIRONMENT"] = "test"
+os.environ["INTERNAL_SERVICE_KEY"] = ""
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from typing import Generator
@@ -123,8 +128,18 @@ from app.models.operations import (
     CrisisResource,
     AuditEvent,
     ListenerTrainingRecord,
+    Notification,
+    PrivacyRequest,
 )
-from app.models.wellbeing import MoodEntry, JournalEntry, WellbeingGoal
+from app.models.intake import IntakeSession, IntakeResponse, SupportRecommendation
+from app.models.wellbeing import (
+    MoodEntry,
+    JournalEntry,
+    WellbeingGoal,
+    AgentExecution,
+    AgentCheckpoint,
+    McpToolInvocation,
+)
 
 # 1. LIFESPAN MOCKING: Disable init_and_seed_db during testing to run completely offline
 @asynccontextmanager
@@ -162,9 +177,17 @@ tables_to_create = [
     CrisisResource.__table__,
     AuditEvent.__table__,
     ListenerTrainingRecord.__table__,
+    Notification.__table__,
+    PrivacyRequest.__table__,
+    IntakeSession.__table__,
+    IntakeResponse.__table__,
+    SupportRecommendation.__table__,
     MoodEntry.__table__,
     JournalEntry.__table__,
     WellbeingGoal.__table__,
+    AgentExecution.__table__,
+    AgentCheckpoint.__table__,
+    McpToolInvocation.__table__,
 ]
 Base.metadata.create_all(bind=test_engine, tables=tables_to_create)
 TestSessionLocal = sessionmaker(bind=test_engine, expire_on_commit=False)
@@ -183,6 +206,9 @@ class AsyncSessionWrapper:
 
     async def commit(self):
         self.session.commit()
+
+    async def rollback(self):
+        self.session.rollback()
 
     async def flush(self):
         self.session.flush()

@@ -9,18 +9,83 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Security
 from fastapi.responses import StreamingResponse
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 from sqlalchemy import desc, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.realtime import member_event_bus, orchestration_event_bus
+from app.core.security import (
+    decode_verified_jwt,
+    is_production,
+    security,
+    verify_internal_service_key,
+)
 from app.models.operations import SafetyCase
 from app.models.wellbeing import AgentExecution, AgentCheckpoint, McpToolInvocation
 
 router = APIRouter(prefix="/api/v1/orchestration", tags=["Multi-Agent Orchestration"])
+
+
+async def require_orchestration_auth(
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials] = Security(security),
+) -> str:
+    """
+    Authenticates orchestration telemetry & checkpoint requests via either:
+      - X-Internal-Service-Key matching INTERNAL_SERVICE_KEY (when configured), or
+      - Verified Bearer JWT (from :5001 IAM).
+    In non-production offline unit tests where INTERNAL_SERVICE_KEY is unset,
+    preserves TestClient compatibility.
+    """
+    provided_key = request.headers.get("x-internal-service-key")
+    configured_key = (getattr(settings, "INTERNAL_SERVICE_KEY", None) or "").strip()
+
+    if provided_key is not None and configured_key:
+        if verify_internal_service_key(provided_key):
+            return "agent-service"
+        raise HTTPException(status_code=403, detail="Invalid internal service key")
+
+    if credentials and credentials.credentials:
+        claims = decode_verified_jwt(credentials.credentials)
+        if claims:
+            sub = claims.get("sub") or claims.get("userId") or claims.get("id")
+            if sub:
+                return str(sub)
+        if is_production():
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid or expired authentication token",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+    if is_production():
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication or internal service key required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if configured_key:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication or internal service key required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    header_user = (
+        request.headers.get("x-user-id")
+        or request.headers.get("x-member-id")
+        or request.headers.get("x-listener-id")
+    )
+    if header_user and header_user.strip():
+        return header_user.strip()
+    return "agent-service"
 
 
 class AgentExecutionCreate(BaseModel):
@@ -41,9 +106,11 @@ class AgentExecutionCreate(BaseModel):
 @router.post("/executions")
 async def record_agent_execution(
     payload: AgentExecutionCreate,
+    _actor_id: str = Depends(require_orchestration_auth),
     db: AsyncSession = Depends(get_db),
 ):
     """Persists a LangGraph execution or saga resume transition into PostgreSQL and emits live SSE."""
+    now = datetime.now(timezone.utc)
     row = AgentExecution(
         id=uuid.uuid4(),
         session_id=payload.session_id,
@@ -58,8 +125,8 @@ async def record_agent_execution(
         matched_listener_name=payload.matched_listener_name,
         saga_status=payload.saga_status,
         source_channel=payload.source_channel,
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
+        created_at=now,
+        updated_at=now,
     )
     db.add(row)
     await db.commit()
@@ -96,6 +163,7 @@ async def record_agent_execution(
 @router.get("/live")
 async def get_live_orchestration_state(
     limit: int = 25,
+    _actor_id: str = Depends(require_orchestration_auth),
     db: AsyncSession = Depends(get_db),
 ):
     """Returns real-time PostgreSQL snapshot of agent executions, MCP invocations, sagas, and safety trips."""
@@ -180,7 +248,10 @@ async def get_live_orchestration_state(
 
 
 @router.get("/stream")
-async def stream_orchestration_events(request: Request):
+async def stream_orchestration_events(
+    request: Request,
+    _actor_id: str = Depends(require_orchestration_auth),
+):
     """Real-time SSE stream for Multi-Agent Workflow C telemetry & Safety Sentinel trips."""
     queue = orchestration_event_bus.subscribe()
 
@@ -221,32 +292,44 @@ class AgentCheckpointUpsert(BaseModel):
 async def upsert_agent_checkpoint(
     thread_id: str,
     payload: AgentCheckpointUpsert,
+    _actor_id: str = Depends(require_orchestration_auth),
     db: AsyncSession = Depends(get_db),
 ):
     """Persists or updates a LangGraph thread checkpoint in PostgreSQL via Engine 3."""
-    res = await db.execute(select(AgentCheckpoint).where(AgentCheckpoint.thread_id == thread_id))
-    cp = res.scalar_one_or_none()
-    now = datetime.utcnow()
-    if cp:
-        cp.member_id = payload.member_id or cp.member_id
-        cp.state_json = payload.state_json or {}
-        cp.saga_status = payload.saga_status
-        cp.active_node = payload.active_node
-        cp.active_tier = payload.active_tier
-        cp.updated_at = now
-    else:
-        cp = AgentCheckpoint(
-            thread_id=thread_id,
-            member_id=payload.member_id or "member-sanctuary",
-            state_json=payload.state_json or {},
-            saga_status=payload.saga_status,
-            active_node=payload.active_node,
-            active_tier=payload.active_tier,
-            created_at=now,
-            updated_at=now,
-        )
-        db.add(cp)
-    await db.commit()
+    last_err: Optional[IntegrityError] = None
+    cp: Optional[AgentCheckpoint] = None
+    for _attempt in range(3):
+        res = await db.execute(select(AgentCheckpoint).where(AgentCheckpoint.thread_id == thread_id))
+        cp = res.scalar_one_or_none()
+        now = datetime.now(timezone.utc)
+        if cp:
+            cp.member_id = payload.member_id or cp.member_id
+            cp.state_json = payload.state_json or {}
+            cp.saga_status = payload.saga_status
+            cp.active_node = payload.active_node
+            cp.active_tier = payload.active_tier
+            cp.updated_at = now
+        else:
+            cp = AgentCheckpoint(
+                thread_id=thread_id,
+                member_id=payload.member_id or "member-sanctuary",
+                state_json=payload.state_json or {},
+                saga_status=payload.saga_status,
+                active_node=payload.active_node,
+                active_tier=payload.active_tier,
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(cp)
+        try:
+            await db.commit()
+            last_err = None
+            break
+        except IntegrityError as exc:
+            last_err = exc
+            await db.rollback()
+    if last_err is not None or cp is None:
+        raise last_err or HTTPException(status_code=500, detail="Failed to persist checkpoint")
     return {
         "thread_id": cp.thread_id,
         "member_id": cp.member_id,
@@ -260,6 +343,7 @@ async def upsert_agent_checkpoint(
 @router.get("/checkpoints/{thread_id}")
 async def get_agent_checkpoint(
     thread_id: str,
+    _actor_id: str = Depends(require_orchestration_auth),
     db: AsyncSession = Depends(get_db),
 ):
     """Loads a persisted LangGraph thread checkpoint from PostgreSQL for saga/session rehydration."""

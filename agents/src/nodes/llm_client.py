@@ -15,6 +15,9 @@ from src.observability.metrics import TOKEN_USAGE_COUNTER
 # Ensure .env is dynamically loaded from agents root
 AGENTS_ROOT = Path(__file__).resolve().parent.parent.parent
 
+# Reuse persistent HTTP/2/TLS connection pool for low-latency LLM calls
+_HTTP_CLIENT = httpx.Client(timeout=12.0)
+
 
 def is_configured_secret(value: str) -> bool:
     """Returns True only when an API key is non-empty and not a template placeholder."""
@@ -103,9 +106,35 @@ def invoke_gemini_chat(
     """
     api_key = get_api_key()
 
+    last_user_msg = ""
+    for m in reversed(messages):
+        if m.get("role") == "user":
+            last_user_msg = str(m.get("content", "")).strip()
+            break
+    detected_lang = _detect_language(last_user_msg) if last_user_msg else "english"
+    if detected_lang == "hindi":
+        lang_directive = (
+            "\n\nStrict Language Rule: The user is communicating in Hindi (Devanagari). "
+            "Reply strictly and exclusively in Hindi (Devanagari) only — do not mix English words or switch to English, "
+            "unless the user explicitly asks to switch languages."
+        )
+    elif detected_lang == "hinglish":
+        lang_directive = (
+            "\n\nStrict Language Rule: The user is communicating in Hindi/Hinglish. "
+            "Reply strictly in Hindi/Hinglish only — do not switch to English, "
+            "unless the user explicitly asks to switch to English."
+        )
+    else:
+        lang_directive = (
+            "\n\nStrict Language Rule: The user is communicating in English. "
+            "Reply strictly and exclusively in English only — do not mix in Hindi or Hinglish words, "
+            "unless the user explicitly asks to switch to another language."
+        )
+    effective_system_prompt = f"{system_prompt}{lang_directive}"
+
     # 1. Direct Google Gemini REST API
     if api_key:
-        for model in ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash"]:
+        for model in ["gemini-3.1-flash-lite-preview", "gemini-3-flash-preview", "gemini-3.1-flash-lite"]:
             try:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
                 headers = {
@@ -129,32 +158,33 @@ def invoke_gemini_chat(
                     )
 
                 payload = {
-                    "systemInstruction": {"parts": [{"text": system_prompt}]},
+                    "systemInstruction": {"parts": [{"text": effective_system_prompt}]},
                     "contents": contents,
-                    "generationConfig": {"temperature": temperature, "maxOutputTokens": 600},
+                    "generationConfig": {"temperature": temperature, "maxOutputTokens": 1024},
                 }
 
-                with httpx.Client(timeout=20.0) as client:
-                    res = client.post(url, headers=headers, json=payload)
+                res = _HTTP_CLIENT.post(url, headers=headers, json=payload)
 
-                    if res.status_code == 200:
-                        data = res.json()
-                        usage = data.get("usageMetadata", {})
-                        prompt_tokens = int(usage.get("promptTokenCount", 0) or 0)
-                        completion_tokens = int(usage.get("candidatesTokenCount", 0) or 0)
-                        if prompt_tokens > 0:
-                            TOKEN_USAGE_COUNTER.labels(
-                                agent_name=agent_name, token_type="prompt"
-                            ).inc(prompt_tokens)
-                        if completion_tokens > 0:
-                            TOKEN_USAGE_COUNTER.labels(
-                                agent_name=agent_name, token_type="completion"
-                            ).inc(completion_tokens)
-                        candidates = data.get("candidates", [])
-                        if candidates:
-                            parts = candidates[0].get("content", {}).get("parts", [])
-                            if parts:
-                                return parts[0].get("text", "").strip()
+                if res.status_code == 200:
+                    data = res.json()
+                    usage = data.get("usageMetadata", {})
+                    prompt_tokens = int(usage.get("promptTokenCount", 0) or 0)
+                    completion_tokens = int(usage.get("candidatesTokenCount", 0) or 0)
+                    if prompt_tokens > 0:
+                        TOKEN_USAGE_COUNTER.labels(
+                            agent_name=agent_name, token_type="prompt"
+                        ).inc(prompt_tokens)
+                    if completion_tokens > 0:
+                        TOKEN_USAGE_COUNTER.labels(
+                            agent_name=agent_name, token_type="completion"
+                        ).inc(completion_tokens)
+                    candidates = data.get("candidates", [])
+                    if candidates:
+                        parts = candidates[0].get("content", {}).get("parts", [])
+                        if parts:
+                            return parts[0].get("text", "").strip()
+                else:
+                    print(f"[llm_client] Direct REST {model} returned {res.status_code}: {res.text[:200]}")
             except Exception as e:
                 print(f"[llm_client] Direct REST invocation error with {model}: {e}")
 
@@ -162,7 +192,7 @@ def invoke_gemini_chat(
     oai_base, oai_key, oai_model = _get_openai_compatible_config()
     if oai_key:
         try:
-            oai_messages = [{"role": "system", "content": system_prompt}]
+            oai_messages = [{"role": "system", "content": effective_system_prompt}]
             for m in messages:
                 role = "user" if m.get("role") == "user" else "assistant"
                 txt = str(m.get("content", "")).strip()
@@ -221,14 +251,19 @@ def invoke_gemini_chat(
     if any(k in lower_msg for k in ["hindi", "hinglish", "english", "language", "bhasha", "हिंदी"]) and any(
         k in lower_msg for k in ["baat", "baaat", "speak", "talk", "bol", "kar sakte", "samajh", "सकते", "कर"]
     ):
-        if lang == "hindi":
+        if lang == "hindi" or "हिंदी" in lower_msg:
             return (
                 "हाँ बिल्कुल! हम हिंदी में आराम से बात कर सकते हैं। "
                 "मैं यहाँ आपकी बात पूरे ध्यान से सुनने के लिए हूँ — बताइए, आज आपके मन में क्या चल रहा है?"
             )
+        if is_hinglish or "hindi" in lower_msg or "hinglish" in lower_msg:
+            return (
+                "Haan bilkul! Hum Hindi mein aaram se baat kar sakte hain. "
+                "Aap jis tarah comfortable feel karein waise share karein — aaj aapke mann mein kya chal raha hai?"
+            )
         return (
-            "Haan bilkul! Hum Hindi ya Hinglish mein aaram se baat kar sakte hain. "
-            "Aap jis tarah comfortable feel karein waise share karein — aaj aapke mann mein kya chal raha hai?"
+            "Of course! We can talk comfortably in English. "
+            "I'm here to listen with my full attention — what's on your mind today?"
         )
 
     # B. Exam / Study / Interview / Career / Work Stress

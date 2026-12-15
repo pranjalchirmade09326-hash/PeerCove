@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     INTAKE_ENCRYPTION_KEYS_JSON: str = '{"v1":"q2xePGHE57EuQkCoRMXPPz1zJsqpDGoqgTnImucQ1MY="}'
     INTAKE_CURRENT_ENCRYPTION_KEY_VERSION: str = "v1"
     
+    # Runtime environment & internal service auth
+    ENVIRONMENT: str = "development"
+    INTERNAL_SERVICE_KEY: Optional[str] = None
+
     # Auth
     AUTH_ISSUER: str = "http://localhost:5001"
     AUTH_AUDIENCE: str = "peercove-api"

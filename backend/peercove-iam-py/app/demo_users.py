@@ -27,3 +27,8 @@ DEMO_USERS: list[DemoUser] = [
 ]
 
 DEMO_USER_IDS: dict[str, str] = {u.email: u.id for u in DEMO_USERS}
+DEMO_USERS_BY_ID: dict[str, DemoUser] = {u.id: u for u in DEMO_USERS}
+DEMO_USERS_BY_EMAIL: dict[str, DemoUser] = {u.email: u for u in DEMO_USERS}
+DEMO_USERS_BY_ROLE: dict[str, DemoUser] = {}
+for _u in DEMO_USERS:
+    DEMO_USERS_BY_ROLE.setdefault(_u.role, _u)

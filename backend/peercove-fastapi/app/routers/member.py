@@ -10,10 +10,10 @@ from app.core.security import get_current_user_id
 from app.core.realtime import member_event_bus
 from app.schemas.member import MemberProfileUpdate, MemberPreferencesUpdate
 from app.services.member_service import MemberService, get_member_service
+from app.services.operations_service import OperationsService, get_operations_service
 
 router = APIRouter(prefix="/api/v1", tags=["Member"])
 
-_PRIVACY_REQUESTS: dict[str, list[dict]] = {}
 _NOTIFICATION_PREFS: dict[str, dict] = {}
 
 
@@ -118,25 +118,21 @@ async def list_followups(
 async def create_privacy_request(
     payload: PrivacyRequestCreate,
     user_id: str = Depends(get_current_user_id),
+    service: OperationsService = Depends(get_operations_service),
 ):
-    """Submit an auditable member data export or account deletion request (US-005)."""
-    req = {
-        "privacy_request_id": f"priv-{uuid.uuid4().hex[:12]}",
-        "user_id": user_id,
-        "request_type": payload.request_type,
-        "reason": payload.reason,
-        "status": "submitted",
-        "requested_at": datetime.now(timezone.utc).isoformat(),
-    }
-    _PRIVACY_REQUESTS.setdefault(user_id, []).append(req)
-    return req
+    """Submit an auditable member data export or account deletion request (US-005), persisted in PostgreSQL."""
+    return await service.create_privacy_request(
+        user_id,
+        {"request_type": payload.request_type, "reason": payload.reason},
+    )
 
 
 @router.get("/members/me/privacy-requests")
 async def list_privacy_requests(
     user_id: str = Depends(get_current_user_id),
+    service: OperationsService = Depends(get_operations_service),
 ):
-    return _PRIVACY_REQUESTS.get(user_id, [])
+    return await service.get_privacy_requests(user_id)
 
 
 @router.get("/members/me/notifications/preferences")

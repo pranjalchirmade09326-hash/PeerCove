@@ -79,12 +79,25 @@ class DashboardService(BaseService):
             select(PeerConversation).where(PeerConversation.member_id == user_id).order_by(desc(PeerConversation.started_at)).limit(5)
         )
         convs = convs_q.scalars().all()
+        listener_ids = list({c.listener_id for c in convs if c.listener_id})
+        listener_name_map: dict[str, str] = {}
+        if listener_ids:
+            lp_q = await self.db.execute(
+                select(ListenerProfile.id, MemberProfile.display_name)
+                .outerjoin(MemberProfile, MemberProfile.user_id == ListenerProfile.user_id)
+                .where(ListenerProfile.id.in_(listener_ids))
+            )
+            for lp_id, lp_name in lp_q.all():
+                if lp_name:
+                    listener_name_map[str(lp_id)] = lp_name
+
         recent_sessions = [
             {
                 "id": str(c.id),
                 "channel": c.channel,
                 "status": c.conversation_state,
-                "started_at": c.started_at.isoformat()
+                "started_at": c.started_at.isoformat(),
+                "listener_name": listener_name_map.get(str(c.listener_id), "Verified Peer Listener"),
             }
             for c in convs
         ]

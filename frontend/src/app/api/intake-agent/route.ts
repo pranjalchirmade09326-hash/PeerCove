@@ -11,9 +11,10 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthToken } from "@/modules/server/auth/jwt-token";
+import { getPeerCoveAuthSession } from "@/modules/server/peercove/api-client";
 
 const CRISIS_REGEX =
-  /\b(suicide|kill myself|end my life|want to die|hang myself|overdose|self[- ]harm|hurt myself|jaan de dung[ai]|mar jaa?na chaht[ai] hoon|khudkushi|aatmhatya|atmahatya)\b/i;
+  /\b(suicide|kill myself|end my life|want to die|hang myself|overdose|self[- ]harm|hurt myself|cut myself|slit my wrists?|shoot myself|jaan de dung[ai]|mar jaa?na chaht[ai] hoon|khudkushi|aatmhatya|atmahatya)\b/i;
 
 function buildContextualFallback(message: string): { text: string; isCrisis: boolean; activeTier: number } {
   if (CRISIS_REGEX.test(message)) {
@@ -101,7 +102,7 @@ function buildFallbackA2UISurface(
     cardType: "somatic_grounding_card",
     title: "PeerCove Sanctuary Quick Actions",
     subtitle: "Try guided 4-7-8 breathing, log your mood, or connect with a Peer Listener.",
-    badges: ["Tier 1 Sanctuary", "Private"],
+    badges: [],
     actions: [
       { id: "start-breathing", label: "Start 4-7-8 Breathing", actionType: "start_breathing", primary: true },
       { id: "log-mood", label: "Log Mood Pulse", actionType: "open_mood_modal" },
@@ -113,9 +114,12 @@ function buildFallbackA2UISurface(
 function createSseFallbackResponse(
   fallback: { text: string; isCrisis: boolean; activeTier: number },
   sessionId?: string,
+  meta?: { upstreamStatus?: string | number; diagnosticError?: string },
 ) {
   const resolvedSessionId = sessionId || `fallback-${Date.now()}`;
   const a2uiSurface = buildFallbackA2UISurface(fallback, resolvedSessionId);
+  const upstreamStatus = String(meta?.upstreamStatus ?? "unreachable");
+  const diagnosticError = meta?.diagnosticError || "Upstream intake agent unavailable; serving contextual fallback.";
   const fallbackDelta = JSON.stringify({ type: "text_delta", data: { content: fallback.text } });
   const fallbackSurface = JSON.stringify({ type: "a2ui_surface", surface: a2uiSurface });
   const fallbackEnd = JSON.stringify({
@@ -124,6 +128,9 @@ function createSseFallbackResponse(
     is_crisis: fallback.isCrisis,
     active_tier: fallback.activeTier,
     a2ui_surface: a2uiSurface,
+    fallback: true,
+    upstream_status: upstreamStatus,
+    error: diagnosticError,
   });
   const sseFallback = `data: ${fallbackDelta}\n\ndata: ${fallbackSurface}\n\ndata: ${fallbackEnd}\n\n`;
   return new NextResponse(sseFallback, {
@@ -133,6 +140,8 @@ function createSseFallbackResponse(
       "X-Session-Id": resolvedSessionId,
       "X-Is-Crisis": String(fallback.isCrisis),
       "X-Active-Tier": String(fallback.activeTier),
+      "X-PeerCove-Fallback": "true",
+      "X-Upstream-Status": upstreamStatus,
     },
   });
 }
@@ -140,14 +149,22 @@ function createSseFallbackResponse(
 /**
  * Proxies a chat message to the external intake agent and streams the response.
  *
- * @param req - Incoming POST with { message: string; session_id?: string }.
+ * @param req - Incoming POST with { message: string; session_id?: string; member_id?: string }.
  * @returns Streamed response from the intake agent.
  */
 export async function POST(req: NextRequest) {
-  let body: { message?: string; session_id?: string } = {};
+  let body: { message?: string; session_id?: string; member_id?: string } = {};
   try {
     body = await req.json();
-    const token = await getAuthToken().catch(() => null);
+    const [token, identity] = await Promise.all([
+      getAuthToken().catch(() => null),
+      getPeerCoveAuthSession().catch(() => null),
+    ]);
+    const resolvedMemberId =
+      (typeof body.member_id === "string" && body.member_id.trim()) ||
+      identity?.id ||
+      undefined;
+
     const rawAgentUrl = process.env.INTAKE_AGENT_URL;
     const agentUrl = rawAgentUrl ? rawAgentUrl.replace("localhost", "127.0.0.1") : undefined;
 
@@ -155,6 +172,10 @@ export async function POST(req: NextRequest) {
       return createSseFallbackResponse(
         buildContextualFallback(body.message || ""),
         body.session_id,
+        {
+          upstreamStatus: "unconfigured",
+          diagnosticError: "INTAKE_AGENT_URL is not configured.",
+        },
       );
     }
 
@@ -165,24 +186,54 @@ export async function POST(req: NextRequest) {
       headers.Authorization = `Bearer ${token}`;
     }
 
+    const forwardPayload = {
+      ...body,
+      ...(resolvedMemberId ? { member_id: resolvedMemberId } : {}),
+    };
+
     const upstream = await fetch(agentUrl, {
       method: "POST",
       headers,
-      body: JSON.stringify(body),
+      body: JSON.stringify(forwardPayload),
       signal: AbortSignal.timeout(15000),
     });
 
     if (!upstream.ok) {
       const errText = await upstream.text().catch(() => "");
       console.warn("[intake-agent] Upstream agent returned status:", upstream.status, errText);
+
+      // Never mask authentication/authorization failures as a live 200 OK stream
+      if (upstream.status === 401 || upstream.status === 403) {
+        return NextResponse.json(
+          {
+            error: "Intake agent authentication failed",
+            upstreamStatus: upstream.status,
+            detail: errText || upstream.statusText,
+          },
+          {
+            status: upstream.status,
+            headers: {
+              "X-Upstream-Status": String(upstream.status),
+            },
+          },
+        );
+      }
+
       return createSseFallbackResponse(
         buildContextualFallback(body.message || ""),
         body.session_id,
+        {
+          upstreamStatus: upstream.status,
+          diagnosticError: errText || `Upstream returned HTTP ${upstream.status}`,
+        },
       );
     }
 
     if (!upstream.body) {
-      return NextResponse.json({ error: "No response body" }, { status: 500 });
+      return NextResponse.json(
+        { error: "No response body", upstreamStatus: upstream.status },
+        { status: 502, headers: { "X-Upstream-Status": String(upstream.status) } },
+      );
     }
 
     const contentType = upstream.headers.get("Content-Type") || "text/event-stream; charset=utf-8";
@@ -208,10 +259,15 @@ export async function POST(req: NextRequest) {
 
     return new NextResponse(upstream.body, { headers: responseHeaders });
   } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : "Upstream unreachable";
     console.warn("[intake-agent] Upstream unreachable, serving contextual fallback:", err);
     return createSseFallbackResponse(
       buildContextualFallback(body.message || ""),
       body.session_id,
+      {
+        upstreamStatus: "unreachable",
+        diagnosticError: errMsg,
+      },
     );
   }
 }

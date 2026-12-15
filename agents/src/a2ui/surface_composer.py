@@ -215,7 +215,7 @@ def build_peercove_a2ui_surface(state: MindSpaceAgentState) -> Dict[str, Any]:
         cardType="intake_check_in_card",
         title="PeerCove Sanctuary Quick Actions",
         subtitle="Explore self-guided grounding, mood tracking, or connect with a Peer Listener.",
-        badges=["Tier 1 Sanctuary", "Private"],
+        badges=[],
         actions=[
             A2UIAction(
                 id="intake-breathe",

@@ -13,14 +13,23 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Security
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.realtime import member_event_bus, orchestration_event_bus
-from app.core.security import encrypt_content, get_current_user_id
+from app.core.security import (
+    decode_verified_jwt,
+    encrypt_content,
+    get_current_user_id,
+    is_production,
+    security,
+    verify_internal_service_key,
+)
 from app.models.intake import IntakeResponse, IntakeSession, SupportRecommendation
 from app.models.operations import (
     AuditEvent,
@@ -159,10 +168,21 @@ def _parse_uuid(raw: Any) -> Optional[uuid.UUID]:
         return None
 
 
+def _resolve_session_uuid(raw: Any) -> uuid.UUID:
+    parsed = _parse_uuid(raw)
+    if parsed is not None:
+        return parsed
+    if raw is not None and str(raw).strip():
+        return uuid.uuid5(uuid.NAMESPACE_DNS, str(raw).strip())
+    return uuid.uuid4()
+
+
 @router.post("/call", response_model=McpCallResponse)
 async def call_mcp_tool(
     payload: McpCallRequest,
-    authorization: Optional[str] = Header(None),
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials] = Security(security),
+    x_internal_service_key: Optional[str] = Header(None, alias="X-Internal-Service-Key"),
     db: AsyncSession = Depends(get_db),
 ):
     """Execute a typed PeerCove MCP tool against PostgreSQL without granting agents direct DB access."""
@@ -171,24 +191,51 @@ async def call_mcp_tool(
 
     t0 = time.perf_counter()
     actor_id = "agent-service"
-    if authorization and authorization.startswith("Bearer "):
-        try:
-            actor_id = get_current_user_id(authorization)
-        except Exception:
-            actor_id = "agent-service"
+    internal_service_authenticated = False
+    configured_internal_key = (getattr(settings, "INTERNAL_SERVICE_KEY", None) or "").strip()
+
+    if x_internal_service_key is not None and configured_internal_key:
+        if not verify_internal_service_key(x_internal_service_key):
+            raise HTTPException(status_code=403, detail="Invalid internal service key")
+        internal_service_authenticated = True
+        if credentials and credentials.credentials:
+            claims = decode_verified_jwt(credentials.credentials)
+            if claims:
+                sub = claims.get("sub") or claims.get("userId") or claims.get("id")
+                if sub:
+                    actor_id = str(sub)
+    elif is_production():
+        actor_id = await get_current_user_id(request, credentials)
+    else:
+        if configured_internal_key and not (credentials and credentials.credentials):
+            raise HTTPException(status_code=401, detail="Authentication or internal service key required")
+        has_identity_hint = bool(
+            (credentials and credentials.credentials)
+            or request.headers.get("x-user-id")
+            or request.headers.get("x-member-id")
+            or request.headers.get("x-listener-id")
+        )
+        if has_identity_hint:
+            actor_id = await get_current_user_id(request, credentials)
 
     args = payload.arguments or {}
     suite = TOOL_SUITE_MAP[payload.tool_name]
     now_dt = datetime.now(timezone.utc)
     now = now_dt.isoformat()
     base_svc = BaseService(db)
-    target_member = str(args.get("member_id") or actor_id or "usr-demo-member-01")
+    raw_member_id = str(args.get("member_id") or "").strip()
+    if not internal_service_authenticated and is_production():
+        if raw_member_id and raw_member_id not in ("member-user", "member-sanctuary") and raw_member_id != actor_id:
+            raise HTTPException(status_code=403, detail="Cannot target another member_id")
+        target_member = actor_id
+    else:
+        target_member = str(args.get("member_id") or actor_id or "usr-demo-member-01")
     result: Dict[str, Any] = {}
 
     if payload.tool_name == "record_intake_response":
         await base_svc.ensure_principal(target_member)
         raw_sid = args.get("intake_id") or args.get("session_id")
-        intake_uuid = _parse_uuid(raw_sid) or uuid.uuid4()
+        intake_uuid = _resolve_session_uuid(raw_sid)
         sess_res = await db.execute(select(IntakeSession).where(IntakeSession.id == intake_uuid))
         intake_row = sess_res.scalar_one_or_none()
         if not intake_row:
@@ -198,9 +245,9 @@ async def call_mcp_tool(
                 channel=str(args.get("channel") or "text"),
                 status="in_progress",
                 locale=str(args.get("locale") or "en"),
-                started_at=datetime.utcnow(),
-                created_at=datetime.utcnow(),
-                updated_at=datetime.utcnow(),
+                started_at=now_dt,
+                created_at=now_dt,
+                updated_at=now_dt,
             )
             db.add(intake_row)
             await db.flush()
@@ -220,7 +267,7 @@ async def call_mcp_tool(
             source_type=str(args.get("source_type") or "member"),
             content_ciphertext=ct,
             key_version=kv,
-            created_at=datetime.utcnow(),
+            created_at=now_dt,
         )
         db.add(resp_row)
         await db.commit()
@@ -245,7 +292,7 @@ async def call_mcp_tool(
     elif payload.tool_name == "update_care_tier":
         await base_svc.ensure_principal(target_member)
         care_tier = int(args.get("care_tier", args.get("tier", 1)))
-        intake_uuid = _parse_uuid(args.get("intake_id") or args.get("session_id")) or uuid.uuid4()
+        intake_uuid = _resolve_session_uuid(args.get("intake_id") or args.get("session_id"))
         sess_res = await db.execute(select(IntakeSession).where(IntakeSession.id == intake_uuid))
         if not sess_res.scalar_one_or_none():
             db.add(
@@ -255,9 +302,9 @@ async def call_mcp_tool(
                     channel="text",
                     status="in_progress",
                     locale=str(args.get("locale") or "en"),
-                    started_at=datetime.utcnow(),
-                    created_at=datetime.utcnow(),
-                    updated_at=datetime.utcnow(),
+                    started_at=now_dt,
+                    created_at=now_dt,
+                    updated_at=now_dt,
                 )
             )
             await db.flush()
@@ -273,7 +320,7 @@ async def call_mcp_tool(
             availability_state="available",
             rationale_ciphertext=rationale_ct,
             key_version=kv,
-            created_at=datetime.utcnow(),
+            created_at=now_dt,
         )
         db.add(rec)
         await db.commit()

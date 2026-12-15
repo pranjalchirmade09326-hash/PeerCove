@@ -220,7 +220,7 @@ export function SupervisorDashboardView({
   sectionDescription,
 }: SupervisorDashboardViewProps = {}) {
   const { data: session } = useSession();
-  const supervisorName = session?.user?.name || "Dr. Alok Verma";
+  const supervisorName = session?.user?.name || "Listener Supervisor";
 
   const getInitialTab = (): "roster" | "conduct" | "training" | "pods" => {
     if (sectionId === "conduct-reports" || sectionId === "conduct") return "conduct";
@@ -972,14 +972,16 @@ export function SupervisorDashboardView({
                 </Badge>
               </div>
               <p className="text-muted-foreground text-xs">
-                Supervisor: <strong>Dr. Alok Verma</strong> • 4 Volunteers Assigned
+                Supervisor: <strong>{supervisorName}</strong> • {listeners.length} Volunteers Assigned
               </p>
               <p className="text-muted-foreground text-xs">
                 Next meeting: <strong>Tuesday, Nov 24, 2026 at 7:00 PM</strong>
               </p>
               <div className="pt-2 flex items-center gap-1.5 text-[11px] text-emerald-800 dark:text-emerald-300 font-medium">
                 <CheckCircle2 className="size-3.5" />
-                <span>Attendees: Aarav S., Priya N., Kabir D., Meera R.</span>
+                <span>
+                  Attendees: {listeners.length > 0 ? listeners.slice(0, 4).map((l) => l.name).join(", ") : "Assigned Pod Listeners"}
+                </span>
               </div>
             </div>
 
@@ -991,7 +993,7 @@ export function SupervisorDashboardView({
                 </Badge>
               </div>
               <p className="text-muted-foreground text-xs">
-                Supervisor: <strong>Dr. Alok Verma</strong> • 5 Volunteers Assigned
+                Supervisor: <strong>{supervisorName}</strong> • {listeners.length} Volunteers Assigned
               </p>
               <p className="text-muted-foreground text-xs">
                 Next meeting: <strong>Thursday, Dec 3, 2026 at 6:30 PM</strong>

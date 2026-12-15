@@ -10,13 +10,27 @@ Validates incoming JWT tokens using the PeerCove IAM public key infrastructure:
 """
 
 import os
+import hmac
+import json
+import time
 import logging
 import asyncio
+import ipaddress
+import http.client
+import urllib.request
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
 from typing import Optional, Dict, Any, Tuple
 from functools import lru_cache
 
 import jwt
 from jwt import PyJWKClient
+try:
+    from jwt.jwks_client import _NoRedirectHandler
+except ImportError:
+    class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):  # type: ignore[no-redef]
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
 from jwt.exceptions import (
     PyJWTError,
     ExpiredSignatureError,
@@ -60,18 +74,108 @@ def is_development_environment() -> bool:
     env = (os.getenv("ENVIRONMENT") or os.getenv("ENV") or "").strip().lower()
     return env in ("development", "local", "dev")
 
+def _is_loopback_url(url: Optional[str]) -> bool:
+    """Returns True when the URL host is a loopback address (localhost, 127.0.0.0/8, ::1, [::1])."""
+    if not url or not isinstance(url, str):
+        return False
+    try:
+        parsed = urlparse(url.strip())
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").strip().lower().strip("[]")
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+is_loopback_url = _is_loopback_url
+
+
+def _normalize_http_url(
+    raw_url: Optional[str],
+    default_url: str = "http://localhost:8080",
+) -> str:
+    """
+    Ensures an HTTP(S) URL has an explicit scheme (e.g. Render hostport values).
+    Uses http:// for loopback hosts and https:// for non-loopback hosts.
+    """
+    cleaned = (raw_url or "").strip()
+    if not cleaned:
+        return default_url.rstrip("/")
+    if "://" not in cleaned:
+        probe = f"http://{cleaned}"
+        scheme = "http" if _is_loopback_url(probe) else "https"
+        cleaned = f"{scheme}://{cleaned}"
+    return cleaned.rstrip("/")
+
+
+def verify_internal_service_key(provided_key: Optional[str]) -> bool:
+    """Constant-time validation for X-Internal-Service-Key service-to-service auth."""
+    configured = (os.getenv("INTERNAL_SERVICE_KEY") or "").strip()
+    if not configured or not provided_key:
+        return False
+    return hmac.compare_digest(provided_key.strip(), configured)
+
+
+class LoopbackSafePyJWKClient(PyJWKClient):
+    """
+    PyJWKClient subclass that bypasses HTTP_PROXY/HTTPS_PROXY for loopback URLs
+    while preserving PyJWKClient's redirect blocking, SSL context, and caching.
+    """
+
+    def fetch_data(self) -> Any:
+        if not _is_loopback_url(self.uri):
+            return super().fetch_data()
+
+        try:
+            r = urllib.request.Request(url=self.uri, headers=self.headers)
+            handlers: list[Any] = [
+                urllib.request.ProxyHandler({}),
+                _NoRedirectHandler(),
+            ]
+            if self.ssl_context is not None:
+                handlers.append(urllib.request.HTTPSHandler(context=self.ssl_context))
+            opener = urllib.request.build_opener(*handlers)
+            with opener.open(r, timeout=self.timeout) as response:
+                jwk_set = json.load(response)
+        except (URLError, TimeoutError, http.client.HTTPException) as e:
+            if isinstance(e, HTTPError):
+                e.close()
+            raise PyJWKClientConnectionError(
+                f'Fail to fetch data from the url, err: "{e}"'
+            ) from e
+
+        jwk_set = self._as_jwk_set_payload(jwk_set)
+
+        if self.jwk_set_cache is not None:
+            self.jwk_set_cache.put(jwk_set)
+        self._last_successful_fetch = time.monotonic()
+        return jwk_set
+
+
 _jwks_client_instance: Optional[PyJWKClient] = None
+_jwks_client_url: Optional[str] = None
+
 
 def get_jwks_client() -> PyJWKClient:
     """
-    Returns the module-level PyJWKClient singleton.
+    Returns the module-level LoopbackSafePyJWKClient singleton.
+    Recreates the singleton automatically if IAM_JWKS_URL changes.
     Caches keys for 5 minutes (lifespan=300) and automatically re-fetches
     when encountering an unknown kid (supporting key rotation).
     """
-    global _jwks_client_instance
-    if _jwks_client_instance is None:
-        url = get_iam_jwks_url()
-        _jwks_client_instance = PyJWKClient(
+    global _jwks_client_instance, _jwks_client_url
+    url = get_iam_jwks_url()
+    if _jwks_client_instance is None or (
+        isinstance(_jwks_client_instance, PyJWKClient)
+        and getattr(_jwks_client_instance, "uri", _jwks_client_url) != url
+    ):
+        _jwks_client_instance = LoopbackSafePyJWKClient(
             url,
             cache_keys=True,
             max_cached_keys=16,
@@ -79,12 +183,15 @@ def get_jwks_client() -> PyJWKClient:
             lifespan=300,
             timeout=5.0,
         )
+        _jwks_client_url = url
     return _jwks_client_instance
+
 
 def set_jwks_client(client: Optional[PyJWKClient]) -> None:
     """Overrides or resets the PyJWKClient instance (useful for unit testing)."""
-    global _jwks_client_instance
+    global _jwks_client_instance, _jwks_client_url
     _jwks_client_instance = client
+    _jwks_client_url = getattr(client, "uri", None) if client is not None else None
 
 def verify_token(token: Optional[str]) -> Dict[str, Any]:
     """

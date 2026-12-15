@@ -174,8 +174,8 @@ export function MemberConsultationView() {
           if (data.request_state === "matched" && data.conversation_id) {
             queueSM.current.match(
               data.listener || {
-                id: "l-aarav",
-                name: queuedDetails?.listenerName || "Aarav Sharma",
+                id: "l-peer",
+                name: queuedDetails?.listenerName || "Verified Peer Listener",
                 rating: 4.9,
               },
               data.conversation_id
@@ -227,7 +227,7 @@ export function MemberConsultationView() {
   }, [queueState, activeRequestId, queuedDetails]);
 
   const handleMatchSuccessful = (convId: string, listener?: any) => {
-    const lName = listener?.display_name || listener?.name || queuedDetails?.listenerName || "Aarav Sharma (Verified Peer Listener)";
+    const lName = listener?.display_name || listener?.name || queuedDetails?.listenerName || "Verified Peer Listener";
     setQueueState("matched");
     toast.success(`Matched with ${lName}!`, {
       description: "Listener has claimed your session. Transitioning to consultation room...",

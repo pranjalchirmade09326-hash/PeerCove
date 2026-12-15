@@ -24,7 +24,7 @@ export async function POST(
     const { request, identity } = await createPeerCoveApiClient();
     const listenerId = body.listener_id || identity?.id || "listener-peer";
     const listenerName = body.listener_name || identity?.name || "Verified Peer Listener";
-    const data = await request(`/api/v1/peer/match-requests/${id}/accept`, {
+    const data = await request<Record<string, any>>(`/api/v1/peer/match-requests/${id}/accept`, {
       method: "POST",
       body: JSON.stringify({
         listener_id: listenerId,

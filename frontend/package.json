@@ -8,7 +8,7 @@
     "dev-test": "cross-env NODE_OPTIONS='--max-old-space-size=8192' next dev -p 4000",
     "build": "cross-env NODE_OPTIONS='--max-old-space-size=8192' next build --webpack",
     "test": "vitest run",
-    "start": "cross-env PORT=4000 node .next/standalone/server.js",
+    "start": "cross-env PORT=4000 node scripts/start-next.mjs",
     "lint": "eslint",
     "postinstall": "prisma generate",
     "db:generate": "pnpm exec prisma generate",
@@ -16,6 +16,8 @@
     "seed:test-data": "tsx scripts/test-data/seed.ts"
   },
   "dependencies": {
+    "@a2ui/react": "^0.17.1",
+    "@a2ui/web_core": "^0.18.0",
     "@asteasolutions/zod-to-openapi": "^9.1.0",
     "@base-ui/react": "^1.4.1",
     "@better-auth/oauth-provider": "^1.6.9",

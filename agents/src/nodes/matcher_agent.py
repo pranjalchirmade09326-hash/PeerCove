@@ -56,11 +56,11 @@ def matcher_node(state: MindSpaceAgentState) -> Dict[str, Any]:
     member_id = state.get("member_id", "anon-member")
     locale = state.get("locale", "en")
     messages = state.get("messages", [])
-    topic = (
-        messages[-1].get("content", "General Wellbeing Reflection")
-        if messages
-        else "General Wellbeing Reflection"
-    )
+    topic = "General Wellbeing Reflection"
+    for m in reversed(messages):
+        if m.get("role") == "user":
+            topic = str(m.get("content", "General Wellbeing Reflection"))
+            break
 
     # Execute async tool safely
     try:
@@ -85,7 +85,7 @@ def matcher_node(state: MindSpaceAgentState) -> Dict[str, Any]:
         result.get("id") or result.get("match_request_id") or f"match-{uuid.uuid4().hex[:8]}"
     )
     listener_id = str(result.get("listener_id") or "listener-aarav")
-    listener_name = result.get("listener_name", "Aarav Sharma (Verified Peer Listener)")
+    listener_name = result.get("listener_name") or "Aarav Sharma (Verified Peer Listener)"
 
     # Record active suspended saga awaiting human listener acceptance
     SAGA_STATE_GAUGE.inc()
@@ -93,7 +93,8 @@ def matcher_node(state: MindSpaceAgentState) -> Dict[str, Any]:
     lang = _detect_language(topic)
     if get_api_key():
         matcher_prompt = (
-            f"You are PeerCove's Peer Matching Agent. Reply in the exact same language and script as the user's message. "
+            "You are PeerCove's Peer Matching Agent. Reply strictly in the exact same language and script as the user's message: "
+            "if they write in English, reply strictly in English only; if they write in Hindi, reply strictly in Hindi only (never mix English and Hindi). "
             f"Let them know warmly in 2-3 sentences that you reached out to active community listeners and **{listener_name}** is available, "
             "and invite them to click **Schedule Session** whenever they are ready for a secure voice, chat, or video listening room."
         )
@@ -117,6 +118,7 @@ def matcher_node(state: MindSpaceAgentState) -> Dict[str, Any]:
         "action": "open_session_modal",
     }
     return {
+        "active_node": "peer_matcher",
         "active_tier": 2,
         "messages": [reply],
         "match_request_id": match_request_id,

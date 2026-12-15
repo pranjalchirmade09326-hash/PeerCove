@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 import asyncpg
 
 from .config import get_settings
-from .db import apply_migrations, close_pool, init_pool, pool
+from .db import apply_migrations, close_pool, init_pool, pool, split_dsn
 from .demo_users import DEMO_PASSWORD, DEMO_USERS
 from .security import hash_password
 
@@ -21,19 +21,19 @@ async def seed_iam_users() -> None:
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     for user in DEMO_USERS:
         existing = await pool().fetchrow(
-            'SELECT id FROM "user" WHERE id = $1 OR email = $2 ORDER BY (id = $1) DESC LIMIT 1',
+            'SELECT id FROM iam."user" WHERE id = $1 OR email = $2 ORDER BY (id = $1) DESC LIMIT 1',
             user.id,
             user.email,
         )
         if existing is None:
             async with pool().acquire() as conn, conn.transaction():
                 await conn.execute(
-                    'INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt", role, banned) '
+                    'INSERT INTO iam."user" (id, name, email, "emailVerified", "createdAt", "updatedAt", role, banned) '
                     "VALUES ($1,$2,$3,true,$4,$4,$5,false)",
                     user.id, user.name, user.email, now, user.role,
                 )
                 await conn.execute(
-                    'INSERT INTO account (id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt") '
+                    'INSERT INTO iam.account (id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt") '
                     "VALUES ($1,$2,'credential',$2,$3,$4,$4)",
                     f"acc_{secrets.token_hex(16)}", user.id, hash_password(DEMO_PASSWORD), now,
                 )
@@ -45,7 +45,7 @@ async def seed_iam_users() -> None:
                 "Remove the existing demo account before reseeding."
             )
         await pool().execute(
-            'UPDATE "user" SET email=$2, role=$3, name=$4, "emailVerified"=true, banned=false, "banReason"=NULL, '
+            'UPDATE iam."user" SET email=$2, role=$3, name=$4, "emailVerified"=true, banned=false, "banReason"=NULL, '
             '"banExpires"=NULL, "updatedAt"=$5 WHERE id=$1',
             user.id, user.email, user.role, user.name, now,
         )
@@ -53,7 +53,8 @@ async def seed_iam_users() -> None:
 
 
 async def seed_peercove_api(url: str) -> None:
-    conn = await asyncpg.connect(url)
+    dsn, api_schema = split_dsn(url, default_schema="public")
+    conn = await asyncpg.connect(dsn, server_settings={"search_path": api_schema})
     try:
         async with conn.transaction():
             for user in DEMO_USERS:

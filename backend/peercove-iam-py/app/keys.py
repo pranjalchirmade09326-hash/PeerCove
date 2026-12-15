@@ -44,11 +44,11 @@ def _decrypt(blob: str) -> Ed25519PrivateKey | None:
 
 def _public_jwk(private: Ed25519PrivateKey) -> dict:
     raw = private.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-    return {"kty": "OKP", "crv": "Ed25519", "x": _b64u(raw)}
+    return {"kty": "OKP", "crv": "Ed25519", "x": _b64u(raw), "alg": "EdDSA", "use": "sig"}
 
 
 async def get_signing_key() -> tuple[str, Ed25519PrivateKey]:
-    rows = await pool().fetch('SELECT id, "privateKey" FROM jwks ORDER BY "createdAt" DESC')
+    rows = await pool().fetch('SELECT id, "privateKey" FROM iam.jwks ORDER BY "createdAt" DESC')
     for row in rows:
         key = _cache.get(row["id"]) or _decrypt(row["privateKey"])
         if key is not None:
@@ -58,7 +58,7 @@ async def get_signing_key() -> tuple[str, Ed25519PrivateKey]:
     private = Ed25519PrivateKey.generate()
     key_id = uuid.uuid4().hex
     await pool().execute(
-        'INSERT INTO jwks (id, "publicKey", "privateKey", "createdAt", alg, crv) VALUES ($1,$2,$3,$4,$5,$6)',
+        'INSERT INTO iam.jwks (id, "publicKey", "privateKey", "createdAt", alg, crv) VALUES ($1,$2,$3,$4,$5,$6)',
         key_id,
         json.dumps(_public_jwk(private)),
         _encrypt(private),
@@ -73,13 +73,13 @@ async def get_signing_key() -> tuple[str, Ed25519PrivateKey]:
 async def public_jwks() -> dict:
     await get_signing_key()
     keys = []
-    for row in await pool().fetch('SELECT id, "publicKey" FROM jwks ORDER BY "createdAt" DESC'):
+    for row in await pool().fetch('SELECT id, "publicKey" FROM iam.jwks ORDER BY "createdAt" DESC'):
         try:
             jwk = json.loads(row["publicKey"])
         except ValueError:
             continue
         if jwk.get("kty") == "OKP":
-            keys.append({**jwk, "kid": row["id"]})
+            keys.append({**jwk, "kid": row["id"], "alg": jwk.get("alg", "EdDSA"), "use": jwk.get("use", "sig")})
     return {"keys": keys}
 
 
@@ -91,7 +91,7 @@ async def mint_jwt(user: dict) -> str:
         "sub": user["id"],
         "name": user["name"],
         "email": user["email"],
-        "role": user["role"],
+        "role": user.get("role") or "member",
         "iat": now,
         "exp": now + 3600,
         "iss": settings.jwt_issuer,

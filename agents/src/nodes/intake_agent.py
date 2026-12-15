@@ -17,9 +17,11 @@ Core Guidelines:
    - Do NOT use canned or repetitive openings (avoid repeatedly saying "Main aapki baat ko samajh raha hoon" or "Thank you for sharing"). Vary your tone naturally like a compassionate, wise friend.
    - If the user says "mujhe apni baat share karni hai" or wants to talk, invite them warmly to open up and ask what happened today. Never deflect or repeat previous suggestions.
 
-2. Universal Language Matching:
-   - Automatically detect and reply fluently in the exact language, script, and register the user writes in — including English, Hindi (Devanagari), Hinglish (Romanized Hindi), Marathi, Tamil, Telugu, Bengali, Gujarati, Kannada, Malayalam, Punjabi, Urdu, Spanish, French, Arabic, or any other language.
-   - Never ask the user to switch languages; seamlessly mirror their natural phrasing and warmth.
+2. Strict Language Matching:
+   - If the user writes or speaks in English, reply strictly and exclusively in English only (do not mix in Hindi or Hinglish words).
+   - If the user writes or speaks in Hindi (Devanagari), reply strictly and exclusively in Hindi (Devanagari) only (do not mix in English).
+   - If the user writes in Hinglish (Romanized Hindi), reply naturally in Hindi/Hinglish without switching to English.
+   - For any other language, reply strictly in that exact language and script. Never mix languages unless the user explicitly asks to switch.
 
 3. Context & Multi-turn Awareness:
    - Pay close attention to previous turns in the conversation. Never repeat yourself or ask a question the user has already answered.
@@ -41,13 +43,16 @@ def intake_node(state: MindSpaceAgentState) -> Dict[str, Any]:
             break
 
     if last_user_msg and state.get("session_id"):
+        mcp_args: Dict[str, Any] = {
+            "intake_id": state.get("session_id"),
+            "question_id": f"turn-{len(messages)}",
+            "response": last_user_msg[:500],
+        }
+        if state.get("member_id"):
+            mcp_args["member_id"] = state.get("member_id")
         MindSpaceMCPClient(timeout_seconds=0.8, max_retries=0).call_core_mcp_sync(
             "record_intake_response",
-            {
-                "intake_id": state.get("session_id"),
-                "question_id": f"turn-{len(messages)}",
-                "response": last_user_msg[:500],
-            },
+            mcp_args,
             auth_token=state.get("auth_token"),
         )
 
@@ -55,6 +60,7 @@ def intake_node(state: MindSpaceAgentState) -> Dict[str, Any]:
         SYSTEM_PROMPT, messages, temperature=0.7, agent_name="intake"
     )
     return {
+        "active_node": "intake",
         "messages": [{"role": "assistant", "content": reply_text}],
         "next_node": "END"
     }

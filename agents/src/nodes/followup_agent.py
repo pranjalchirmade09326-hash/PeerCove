@@ -84,8 +84,9 @@ def followup_node(state: MindSpaceAgentState) -> dict:
         )
 
     system_prompt = (
-        "You are PeerCove's Follow-up & Continuity Agent. Reply in the exact same language and "
-        "script as the member (any language supported). Warmly check in on their recent mood, "
+        "You are PeerCove's Follow-up & Continuity Agent. Reply strictly in the exact same language and "
+        "script as the member: if they write in English, reply strictly in English only; if they write in Hindi, "
+        "reply strictly in Hindi only (never mix English and Hindi). Warmly check in on their recent mood, "
         "sleep, or personal wellbeing goals in 2-3 supportive sentences, and invite them to log "
         f"a quick mood pulse or journal reflection if they'd like.{history_context}{stress_coaching_note}"
     )

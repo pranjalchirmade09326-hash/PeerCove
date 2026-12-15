@@ -6,15 +6,24 @@ import os
 import httpx
 from typing import Dict, Any, Optional, List
 
+from src.auth import _is_loopback_url, _normalize_http_url
+
 CORE_API_URL = os.getenv("CORE_API_URL", "http://localhost:8080")
-INTERNAL_KEY = os.getenv("INTERNAL_SERVICE_KEY", "peercove-internal-agent-secret-key-2026")
 CLIENT_TIMEOUT = httpx.Timeout(2.0, connect=0.8)
 
+
+def _core_api_base() -> str:
+    return _normalize_http_url(
+        os.getenv("CORE_API_URL") or CORE_API_URL,
+        "http://localhost:8080",
+    )
+
+
 def get_headers(token: Optional[str] = None) -> Dict[str, str]:
-    headers = {
-        "Content-Type": "application/json",
-        "X-Internal-Service-Key": INTERNAL_KEY
-    }
+    headers: Dict[str, str] = {"Content-Type": "application/json"}
+    internal_key = (os.getenv("INTERNAL_SERVICE_KEY") or "").strip()
+    if internal_key:
+        headers["X-Internal-Service-Key"] = internal_key
     if token:
         headers["Authorization"] = f"Bearer {token}"
     return headers
@@ -28,9 +37,13 @@ async def save_mood_checkin(
 ) -> Dict[str, Any]:
     """Persists a member mood pulse into PostgreSQL via Engine 3."""
     try:
-        async with httpx.AsyncClient(timeout=CLIENT_TIMEOUT) as client:
+        base_url = _core_api_base()
+        async with httpx.AsyncClient(
+            timeout=CLIENT_TIMEOUT,
+            trust_env=not _is_loopback_url(base_url),
+        ) as client:
             res = await client.post(
-                f"{CORE_API_URL}/api/v1/wellbeing/moods",
+                f"{base_url}/api/v1/wellbeing/moods",
                 headers=get_headers(token),
                 json={
                     "member_id": member_id,
@@ -65,9 +78,13 @@ async def save_encrypted_journal(
         }
         if member_id:
             payload["member_id"] = member_id
-        async with httpx.AsyncClient(timeout=CLIENT_TIMEOUT) as client:
+        base_url = _core_api_base()
+        async with httpx.AsyncClient(
+            timeout=CLIENT_TIMEOUT,
+            trust_env=not _is_loopback_url(base_url),
+        ) as client:
             res = await client.post(
-                f"{CORE_API_URL}/api/v1/wellbeing/journal",
+                f"{base_url}/api/v1/wellbeing/journal",
                 headers=get_headers(token),
                 json=payload
             )
@@ -82,9 +99,13 @@ async def dispatch_peer_listener_match(
 ) -> Dict[str, Any]:
     """Requests a verified volunteer peer listener match via Engine 3."""
     try:
-        async with httpx.AsyncClient(timeout=CLIENT_TIMEOUT) as client:
+        base_url = _core_api_base()
+        async with httpx.AsyncClient(
+            timeout=CLIENT_TIMEOUT,
+            trust_env=not _is_loopback_url(base_url),
+        ) as client:
             res = await client.post(
-                f"{CORE_API_URL}/api/v1/peer/match-requests",
+                f"{base_url}/api/v1/peer/match-requests",
                 headers=get_headers(token),
                 json={
                     "member_id": member_id,
@@ -104,9 +125,13 @@ async def fetch_member_history(
 ) -> List[Dict[str, Any]]:
     """Retrieves recent wellbeing pulses for context."""
     try:
-        async with httpx.AsyncClient(timeout=CLIENT_TIMEOUT) as client:
+        base_url = _core_api_base()
+        async with httpx.AsyncClient(
+            timeout=CLIENT_TIMEOUT,
+            trust_env=not _is_loopback_url(base_url),
+        ) as client:
             res = await client.get(
-                f"{CORE_API_URL}/api/v1/wellbeing/moods",
+                f"{base_url}/api/v1/wellbeing/moods",
                 headers=get_headers(token)
             )
             if res.status_code == 200:

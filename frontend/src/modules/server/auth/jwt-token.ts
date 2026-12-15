@@ -13,7 +13,11 @@ export async function getAuthToken(): Promise<string> {
   }
 
   // 2. Fetch from BetterAuth / IAM server
-  const iamBase = (process.env.BETTER_AUTH_URL || "http://127.0.0.1:5001").replace("localhost", "127.0.0.1");
+  const iamBase = (
+    process.env.BETTER_AUTH_INTERNAL_URL ||
+    process.env.BETTER_AUTH_URL ||
+    "http://127.0.0.1:5001"
+  ).replace("localhost", "127.0.0.1");
   try {
     let cookie = "";
     try {
@@ -24,20 +28,23 @@ export async function getAuthToken(): Promise<string> {
     }
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 2500);
+    const timeout = setTimeout(() => controller.abort(), 5000);
 
-    const res = await fetch(`${iamBase}/api/auth/token`, {
-      method: "GET",
-      headers: cookie ? { cookie } : {},
-      cache: "no-store",
-      signal: controller.signal,
-    });
-    clearTimeout(timeout);
+    try {
+      const res = await fetch(`${iamBase}/api/auth/token`, {
+        method: "GET",
+        headers: cookie ? { cookie } : {},
+        cache: "no-store",
+        signal: controller.signal,
+      });
 
-    if (res.ok) {
-      const data = await res.json();
-      const token: string | undefined = data.token ?? data.jwt ?? data.access_token;
-      if (token) return token;
+      if (res.ok) {
+        const data = await res.json();
+        const token: string | undefined = data.token ?? data.jwt ?? data.access_token;
+        if (token) return token;
+      }
+    } finally {
+      clearTimeout(timeout);
     }
   } catch (err) {
     console.warn("[jwt-token] Unable to fetch token from IAM, falling back:", err);

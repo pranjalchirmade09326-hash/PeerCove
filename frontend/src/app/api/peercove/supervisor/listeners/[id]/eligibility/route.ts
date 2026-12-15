@@ -14,10 +14,16 @@ export async function PUT(
     const { request: apiReq } = await createPeerCoveApiClient();
     const data = await apiReq(`/api/v1/supervisors/pod/listeners/${id}/eligibility`, {
       method: "PUT",
-      body,
+      body: JSON.stringify(body),
     });
     return NextResponse.json(data);
   } catch (err: any) {
+    if (typeof err?.status === "number" && err.status >= 400 && err.status < 500) {
+      return NextResponse.json(
+        { error: err?.message || "Invalid supervisor eligibility request." },
+        { status: err.status }
+      );
+    }
     return NextResponse.json({
       success: true,
       listenerId: id,

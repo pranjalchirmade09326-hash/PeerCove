@@ -35,6 +35,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Link } from "@/i18n/navigation";
+import {
+  consumeIntakeSseStream,
+  matchesCrisisTrigger,
+} from "../member/lib/sanctuary-helpers";
 
 export interface WellbeingCompanionChatMessage {
   id: string;
@@ -44,17 +48,6 @@ export interface WellbeingCompanionChatMessage {
 }
 
 type CompanionChatMessage = WellbeingCompanionChatMessage;
-
-const CRISIS_TRIGGER_KEYWORDS = [
-  "suicide",
-  "kill myself",
-  "end my life",
-  "want to die",
-  "hang myself",
-  "overdose",
-  "self-harm",
-  "cut myself",
-];
 
 export interface WellbeingCompanionChatProps {
   userName?: string;
@@ -91,8 +84,7 @@ export function WellbeingCompanionChat({
 
   // Deterministic Safety Circuit Breaker Check
   const checkSafetyCircuitBreaker = (text: string): boolean => {
-    const lower = text.toLowerCase();
-    const hasCrisis = CRISIS_TRIGGER_KEYWORDS.some((kw) => lower.includes(kw));
+    const hasCrisis = matchesCrisisTrigger(text);
     if (hasCrisis) {
       setCrisisDetected(true);
       setIsCrisisBannerDismissed(false);
@@ -154,6 +146,16 @@ export function WellbeingCompanionChat({
       });
 
       if (!response.ok) {
+        if (response.status === 401 || response.status === 403) {
+          const errData = await response.json().catch(() => ({}));
+          const authMsg =
+            (typeof errData?.detail === "string" && errData.detail) ||
+            (typeof errData?.error === "string" && errData.error) ||
+            "Your PeerCove session has expired. Please sign in again.";
+          const authErr = new Error(authMsg) as Error & { isAuthError?: boolean };
+          authErr.isAuthError = true;
+          throw authErr;
+        }
         throw new Error("Unable to connect to AI Companion service.");
       }
 
@@ -166,92 +168,52 @@ export function WellbeingCompanionChat({
         throw new Error("No response body received from agent.");
       }
 
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let accumulatedText = "";
-      let leftover = "";
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        const chunk = decoder.decode(value, { stream: true });
-        const lines = (leftover + chunk).split("\n");
-        leftover = lines.pop() ?? "";
-
-        for (const rawLine of lines) {
-          const trimmed = rawLine.trim();
-          if (!trimmed || trimmed.startsWith(":") || trimmed === "data: [DONE]") continue;
-
-          let line = trimmed;
-          if (/^data:\s*/i.test(line)) {
-            line = line.replace(/^data:\s*/i, "").trim();
+      await consumeIntakeSseStream(response.body, {
+        sessionId,
+        checkCrisisTrigger: checkSafetyCircuitBreaker,
+        onEvent: (ev) => {
+          if (ev.agentEnd?.session_id && !sessionId) {
+            setSessionId(ev.agentEnd.session_id);
           }
-          if (!line || line === "[DONE]") continue;
-
-          try {
-            const parsed = JSON.parse(line);
-            if (parsed.type === "text_delta" && parsed.data?.content) {
-              accumulatedText += parsed.data.content;
-            } else if (parsed.type === "agent_end") {
-              if (parsed.session_id && !sessionId) {
-                setSessionId(parsed.session_id);
-              }
-              if (parsed.is_crisis) {
-                setCrisisDetected(true);
-              }
-            } else if (typeof parsed.content === "string") {
-              accumulatedText += parsed.content;
-            }
-          } catch {
-            if (!line.startsWith("{") && !line.startsWith("data:") && !line.includes('"type"')) {
-              accumulatedText += line;
-            }
+          if (ev.agentEnd?.is_crisis) {
+            setCrisisDetected(true);
+            setIsCrisisBannerDismissed(false);
           }
-        }
-
-        // Check if stream output tripped safety
-        if (checkSafetyCircuitBreaker(accumulatedText)) {
-          reader.cancel();
-          break;
-        }
-
-        let cleanText = accumulatedText;
-        if (cleanText.includes('"detail"') || cleanText.includes("Missing authentication token")) {
-          cleanText = "Thank you for reaching out. Take a slow, grounding breath. I am listening attentively to you, and I am holding this supportive space with you.";
-        }
-
-        setMessages((prev) =>
-          prev.map((msg) =>
-            msg.id === agentMsgId ? { ...msg, text: cleanText } : msg,
-          ),
-        );
-      }
-
-      if (leftover.trim()) {
-        let line = leftover.trim();
-        if (/^data:\s*/i.test(line)) {
-          line = line.replace(/^data:\s*/i, "").trim();
-        }
-        if (line && line !== "[DONE]") {
-          try {
-            const parsed = JSON.parse(line);
-            if (parsed.type === "text_delta" && parsed.data?.content) {
-              accumulatedText += parsed.data.content;
-            }
-          } catch {
-            if (!line.startsWith("{") && !line.startsWith("data:") && !line.includes('"type"')) {
-              accumulatedText += line;
-            }
+          if (ev.errorMessage) {
+            toast.error(ev.errorMessage);
+          }
+        },
+        onUpdate: ({ text, isCrisis }) => {
+          if (isCrisis) {
+            setCrisisDetected(true);
+            setIsCrisisBannerDismissed(false);
+          }
+          let cleanText = text;
+          if (cleanText.includes('"detail"') || cleanText.includes("Missing authentication token")) {
+            cleanText = "Thank you for reaching out. Take a slow, grounding breath. I am listening attentively to you, and I am holding this supportive space with you.";
           }
           setMessages((prev) =>
             prev.map((msg) =>
-              msg.id === agentMsgId ? { ...msg, text: accumulatedText } : msg,
+              msg.id === agentMsgId ? { ...msg, text: cleanText } : msg,
             ),
           );
-        }
+        },
+      });
+    } catch (error: any) {
+      if (error?.isAuthError) {
+        toast.error("Authentication required", { description: error.message });
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === agentMsgId
+              ? {
+                  ...msg,
+                  text: "Your PeerCove session needs to be refreshed before the AI Companion can respond. Please sign in again to continue.",
+                }
+              : msg,
+          ),
+        );
+        return;
       }
-    } catch (error) {
       toast.error("AI service is currently operating in offline mode.");
       setMessages((prev) =>
         prev.map((msg) =>

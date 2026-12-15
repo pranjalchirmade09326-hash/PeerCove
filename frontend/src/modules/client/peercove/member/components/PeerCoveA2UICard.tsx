@@ -1,18 +1,25 @@
 "use client";
 
-import React from "react";
-import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
+import React, { useEffect, useMemo } from "react";
 import {
-  Activity,
-  Calendar,
-  HeartHandshake,
-  PhoneCall,
-  Sparkles,
-  Wind,
-  BookOpen,
-  ShieldAlert,
-} from "lucide-react";
+  A2UIProvider,
+  A2UIRenderer,
+  defaultTheme,
+  initializeDefaultCatalog,
+  useA2UIActions,
+  type OnActionCallback,
+  type Types,
+} from "@a2ui/react/v0_8";
+import "@a2ui/react/styles";
+
+// Ensure the official @a2ui/react default component catalog is registered once.
+let catalogInitialized = false;
+function ensureA2UICatalog() {
+  if (!catalogInitialized) {
+    initializeDefaultCatalog();
+    catalogInitialized = true;
+  }
+}
 
 export interface PeerCoveA2UIAction {
   id: string;
@@ -49,6 +56,8 @@ export interface PeerCoveA2UISurface {
   badges?: string[];
   metrics?: PeerCoveA2UIMetric[];
   actions?: PeerCoveA2UIAction[];
+  /** Optional raw A2UI v0.8 ServerToClientMessage stream emitted directly by an agent. */
+  a2uiMessages?: Types.ServerToClientMessage[];
 }
 
 interface PeerCoveA2UICardProps {
@@ -56,126 +65,311 @@ interface PeerCoveA2UICardProps {
   onAction: (action: PeerCoveA2UIAction) => void;
 }
 
-const TONE_CLASSES: Record<string, string> = {
-  neutral: "bg-muted/60 text-foreground border-border/60",
-  positive: "bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 border-emerald-500/30",
-  warning: "bg-amber-500/10 text-amber-800 dark:text-amber-300 border-amber-500/30",
-  critical: "bg-rose-500/15 text-rose-800 dark:text-rose-300 border-rose-500/40",
-};
-
-function CardHeaderIcon({ cardType }: { cardType: PeerCoveA2UISurface["cardType"] }) {
-  switch (cardType) {
-    case "crisis_emergency_card":
-      return <ShieldAlert className="size-4 text-rose-600 shrink-0" />;
-    case "peer_listener_match_card":
-      return <HeartHandshake className="size-4 text-emerald-600 shrink-0" />;
-    case "somatic_grounding_card":
-      return <Wind className="size-4 text-teal-600 shrink-0" />;
-    case "wellbeing_trend_card":
-      return <Activity className="size-4 text-emerald-600 shrink-0" />;
-    default:
-      return <Sparkles className="size-4 text-emerald-600 shrink-0" />;
+export function resolveA2UISurfaceId(surface: PeerCoveA2UISurface): string {
+  if (surface.a2uiMessages && surface.a2uiMessages.length > 0) {
+    for (const msg of surface.a2uiMessages) {
+      if (msg.beginRendering?.surfaceId) return msg.beginRendering.surfaceId;
+      if (msg.surfaceUpdate?.surfaceId) return msg.surfaceUpdate.surfaceId;
+    }
   }
+  return surface.surfaceId;
 }
 
-function ActionIcon({ actionType }: { actionType: PeerCoveA2UIAction["actionType"] }) {
-  switch (actionType) {
-    case "call_helpline":
-      return <PhoneCall className="size-3.5" />;
-    case "open_schedule_modal":
-      return <Calendar className="size-3.5" />;
-    case "start_breathing":
-      return <Wind className="size-3.5" />;
-    case "open_mood_modal":
-      return <Activity className="size-3.5" />;
-    case "open_journal_modal":
-      return <BookOpen className="size-3.5" />;
-    default:
-      return <Sparkles className="size-3.5" />;
+export function resolveMatchedA2UIAction(
+  surface: PeerCoveA2UISurface,
+  userAction?: {
+    name?: string;
+    actionName?: string;
+    context?: Record<string, unknown>;
+  } | null,
+): PeerCoveA2UIAction | null {
+  if (!userAction) return null;
+
+  const actionId =
+    typeof userAction.context?.actionId === "string"
+      ? userAction.context.actionId
+      : undefined;
+  const actionName = userAction.name ?? userAction.actionName;
+
+  const matched =
+    surface.actions?.find((a) => a.id === actionId) ??
+    surface.actions?.find((a) => a.actionType === actionName);
+
+  if (matched) return matched;
+
+  const validActionTypes: ReadonlyArray<PeerCoveA2UIAction["actionType"]> = [
+    "open_schedule_modal",
+    "start_breathing",
+    "open_mood_modal",
+    "open_journal_modal",
+    "call_helpline",
+    "send_prompt",
+  ];
+  if (
+    typeof actionName === "string" &&
+    validActionTypes.includes(actionName as PeerCoveA2UIAction["actionType"])
+  ) {
+    return {
+      id: actionId || actionName,
+      label: actionName,
+      actionType: actionName as PeerCoveA2UIAction["actionType"],
+      payload: userAction.context as Record<string, any> | undefined,
+    };
   }
+
+  return null;
+}
+
+/**
+ * Translates a PeerCoveA2UISurface payload into official A2UI v0.8 ServerToClientMessage[]
+ * (surfaceUpdate + beginRendering) for @a2ui/react's MessageProcessor.
+ */
+export function buildA2UIMessagesFromSurface(
+  surface: PeerCoveA2UISurface,
+): Types.ServerToClientMessage[] {
+  if (surface.a2uiMessages && surface.a2uiMessages.length > 0) {
+    return surface.a2uiMessages;
+  }
+
+  const components: Types.ComponentInstance[] = [];
+  const columnChildren: string[] = ["a2ui-title", "a2ui-subtitle"];
+
+  components.push({
+    id: "a2ui-title",
+    component: {
+      Text: {
+        text: { literalString: surface.title || "" },
+        usageHint: "h4",
+      },
+    },
+  });
+
+  components.push({
+    id: "a2ui-subtitle",
+    component: {
+      Text: {
+        text: { literalString: surface.subtitle || "" },
+        usageHint: "body",
+      },
+    },
+  });
+
+  if (surface.badges && surface.badges.length > 0) {
+    const badgeIds: string[] = [];
+    surface.badges.forEach((badge, idx) => {
+      const id = `a2ui-badge-${idx}`;
+      badgeIds.push(id);
+      components.push({
+        id,
+        component: {
+          Text: {
+            text: { literalString: `[${badge}]` },
+            usageHint: "caption",
+          },
+        },
+      });
+    });
+    components.push({
+      id: "a2ui-badges-row",
+      component: {
+        Row: {
+          children: { explicitList: badgeIds },
+          distribution: "start",
+          alignment: "center",
+        },
+      },
+    });
+    columnChildren.push("a2ui-badges-row");
+  }
+
+  if (surface.metrics && surface.metrics.length > 0) {
+    const metricColIds: string[] = [];
+    surface.metrics.forEach((metric, idx) => {
+      const labelId = `a2ui-metric-lbl-${idx}`;
+      const valId = `a2ui-metric-val-${idx}`;
+      const colId = `a2ui-metric-col-${idx}`;
+      metricColIds.push(colId);
+      components.push(
+        {
+          id: labelId,
+          component: {
+            Text: {
+              text: { literalString: metric.label },
+              usageHint: "caption",
+            },
+          },
+        },
+        {
+          id: valId,
+          component: {
+            Text: {
+              text: { literalString: metric.value },
+              usageHint: "h5",
+            },
+          },
+        },
+        {
+          id: colId,
+          component: {
+            Column: {
+              children: { explicitList: [labelId, valId] },
+            },
+          },
+        },
+      );
+    });
+    components.push({
+      id: "a2ui-metrics-row",
+      component: {
+        Row: {
+          children: { explicitList: metricColIds },
+          distribution: "spaceBetween",
+        },
+      },
+    });
+    columnChildren.push("a2ui-metrics-row");
+  }
+
+  if (surface.actions && surface.actions.length > 0) {
+    const buttonIds: string[] = [];
+    surface.actions.forEach((action, idx) => {
+      const labelId = `a2ui-btn-lbl-${idx}`;
+      const btnId = `a2ui-btn-${idx}`;
+      buttonIds.push(btnId);
+      components.push(
+        {
+          id: labelId,
+          component: {
+            Text: {
+              text: { literalString: action.label },
+              usageHint: "body",
+            },
+          },
+        },
+        {
+          id: btnId,
+          component: {
+            Button: {
+              child: labelId,
+              primary: Boolean(action.primary),
+              action: {
+                name: action.actionType,
+                context: [
+                  {
+                    key: "actionId",
+                    value: { literalString: action.id },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      );
+    });
+    components.push({
+      id: "a2ui-actions-row",
+      component: {
+        Row: {
+          children: { explicitList: buttonIds },
+          distribution: "start",
+        },
+      },
+    });
+    columnChildren.push("a2ui-actions-row");
+  }
+
+  components.push(
+    {
+      id: "a2ui-root-col",
+      component: {
+        Column: {
+          children: { explicitList: columnChildren },
+          alignment: "stretch",
+        },
+      },
+    },
+    {
+      id: "a2ui-root",
+      component: {
+        Card: {
+          child: "a2ui-root-col",
+        },
+      },
+    },
+  );
+
+  return [
+    {
+      surfaceUpdate: {
+        surfaceId: surface.surfaceId,
+        components,
+      },
+    },
+    {
+      beginRendering: {
+        surfaceId: surface.surfaceId,
+        root: "a2ui-root",
+        styles: {
+          primaryColor:
+            surface.cardType === "crisis_emergency_card" ? "#e11d48" : "#236B54",
+        },
+      },
+    },
+  ];
+}
+
+function A2UISurfaceBridge({
+  surfaceId,
+  messages,
+}: {
+  surfaceId: string;
+  messages: Types.ServerToClientMessage[];
+}) {
+  const { processMessages } = useA2UIActions();
+
+  useEffect(() => {
+    processMessages(messages);
+  }, [messages, processMessages]);
+
+  return (
+    <A2UIRenderer
+      surfaceId={surfaceId}
+      className="w-full text-xs sm:text-sm"
+    />
+  );
 }
 
 export function PeerCoveA2UICard({ surface, onAction }: PeerCoveA2UICardProps) {
+  ensureA2UICatalog();
+
   const isCrisis = surface.cardType === "crisis_emergency_card";
+  const effectiveSurfaceId = useMemo(() => resolveA2UISurfaceId(surface), [surface]);
+  const messages = useMemo(() => buildA2UIMessagesFromSurface(surface), [surface]);
+
+  const handleA2UIAction: OnActionCallback = (clientMsg) => {
+    const userAction = clientMsg.userAction as
+      | { name?: string; actionName?: string; context?: Record<string, unknown> }
+      | undefined;
+    const matched = resolveMatchedA2UIAction(surface, userAction);
+    if (matched) {
+      onAction(matched);
+    }
+  };
 
   return (
     <div
-      data-a2ui-surface-id={surface.surfaceId}
+      data-a2ui-surface-id={effectiveSurfaceId}
       data-a2ui-card-type={surface.cardType}
-      className={`mt-3 rounded-2xl border p-3.5 space-y-3 shadow-xs ${
+      data-a2ui-renderer="a2ui-react-v0_8"
+      className={`mt-3 rounded-2xl border p-3 shadow-xs ${
         isCrisis
           ? "border-rose-500/40 bg-rose-500/5"
           : "border-emerald-500/25 bg-background/80"
       }`}
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="space-y-0.5">
-          <div className="flex items-center gap-1.5 text-xs font-bold text-foreground">
-            <CardHeaderIcon cardType={surface.cardType} />
-            <span>{surface.title}</span>
-          </div>
-          <p className="text-[11px] text-muted-foreground leading-snug">
-            {surface.subtitle}
-          </p>
-        </div>
-        {surface.badges && surface.badges.length > 0 && (
-          <div className="flex flex-wrap gap-1 justify-end shrink-0">
-            {surface.badges.map((badge) => (
-              <Badge
-                key={badge}
-                variant="secondary"
-                className={`text-[10px] px-1.5 py-0 h-5 ${
-                  isCrisis
-                    ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
-                    : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                }`}
-              >
-                {badge}
-              </Badge>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {surface.metrics && surface.metrics.length > 0 && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-          {surface.metrics.map((metric) => (
-            <div
-              key={metric.label}
-              className={`rounded-xl border px-2.5 py-1.5 ${
-                TONE_CLASSES[metric.tone || "neutral"]
-              }`}
-            >
-              <div className="text-[10px] opacity-80 truncate">{metric.label}</div>
-              <div className="text-xs font-bold truncate">{metric.value}</div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {surface.actions && surface.actions.length > 0 && (
-        <div className="flex flex-wrap gap-2 pt-0.5">
-          {surface.actions.map((action) => (
-            <Button
-              key={action.id}
-              type="button"
-              size="sm"
-              variant={action.primary ? "default" : "outline"}
-              onClick={() => onAction(action)}
-              className={`h-8 text-[11px] rounded-xl gap-1.5 px-3 ${
-                action.primary
-                  ? isCrisis
-                    ? "bg-rose-600 hover:bg-rose-700 text-white"
-                    : "bg-[#236B54] hover:bg-[#1a5240] text-white"
-                  : "border-emerald-600/30 hover:bg-emerald-500/10"
-              }`}
-            >
-              <ActionIcon actionType={action.actionType} />
-              <span>{action.label}</span>
-            </Button>
-          ))}
-        </div>
-      )}
+      <A2UIProvider onAction={handleA2UIAction} theme={defaultTheme}>
+        <A2UISurfaceBridge surfaceId={effectiveSurfaceId} messages={messages} />
+      </A2UIProvider>
     </div>
   );
 }

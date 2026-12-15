@@ -8,18 +8,19 @@ from .config import get_settings
 _pool: asyncpg.Pool | None = None
 
 
-def split_dsn(url: str) -> tuple[str, str]:
+def split_dsn(url: str, default_schema: str = "iam") -> tuple[str, str]:
     """Strip Prisma's `?schema=` parameter; asyncpg does not understand it."""
     parts = urlsplit(url)
-    query = dict(parse_qsl(parts.query))
-    schema = query.pop("schema", "public")
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    schema = (query.pop("schema", default_schema) or default_schema).strip() or default_schema
     return urlunsplit(parts._replace(query=urlencode(query))), schema
 
 
 async def init_pool() -> asyncpg.Pool:
     global _pool
-    dsn, schema = split_dsn(get_settings().database_url)
-    _pool = await asyncpg.create_pool(dsn, min_size=1, max_size=10, server_settings={"search_path": schema})
+    dsn, schema = split_dsn(get_settings().database_url, default_schema="iam")
+    search_path = schema if schema == "public" else f"{schema},public"
+    _pool = await asyncpg.create_pool(dsn, min_size=1, max_size=10, server_settings={"search_path": search_path})
     return _pool
 
 

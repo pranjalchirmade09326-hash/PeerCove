@@ -26,6 +26,12 @@ import {
   type PeerCoveA2UIAction,
   type PeerCoveA2UISurface,
 } from "./PeerCoveA2UICard";
+import {
+  buildLocalCrisisA2UISurface,
+  consumeIntakeSseStream,
+  matchesCrisisTrigger,
+  type ParsedIntakeSseEvent,
+} from "../lib/sanctuary-helpers";
 import { detectSpeechLanguage } from "@/lib/language-detect";
 import {
   ArrowRight,
@@ -119,17 +125,6 @@ export interface MemberDashboardViewProps {
   initialData?: any;
 }
 
-const CRISIS_TRIGGER_KEYWORDS = [
-  "suicide",
-  "kill myself",
-  "end my life",
-  "want to die",
-  "hang myself",
-  "overdose",
-  "self-harm",
-  "cut myself",
-];
-
 const DEFAULT_SESSIONS: TMemberSessionItem[] = [];
 
 const DEFAULT_GOALS: ActiveGoalItem[] = [
@@ -161,20 +156,35 @@ export function MemberDashboardView({
 }: MemberDashboardViewProps) {
   const { data: authSession } = useSession();
   const serverSummary = initialData?.summary;
+  const dbDisplayName =
+    serverSummary?.displayName &&
+    serverSummary.displayName !== "Member" &&
+    serverSummary.displayName !== "Member Sanctuary User" &&
+    serverSummary.displayName !== serverSummary.userId
+      ? serverSummary.displayName
+      : null;
+  const propDisplayName =
+    userName &&
+    userName !== "Member" &&
+    userName !== "Priya Sharma" &&
+    userName !== "Member Sanctuary User"
+      ? userName
+      : null;
   const initialDisplayName =
+    dbDisplayName ||
+    propDisplayName ||
     authSession?.user?.name ||
-    (userName && userName !== "Member" && userName !== "Priya Sharma" && userName !== "Member Sanctuary User" ? userName : null) ||
-    serverSummary?.displayName ||
     "Member";
 
   const [displayName, setDisplayName] = useState(initialDisplayName);
+  const [hasDbDisplayName, setHasDbDisplayName] = useState(Boolean(dbDisplayName));
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   useEffect(() => {
-    if (authSession?.user?.name) {
+    if (!hasDbDisplayName && authSession?.user?.name) {
       setDisplayName(authSession.user.name);
     }
-  }, [authSession?.user?.name]);
+  }, [authSession?.user?.name, hasDbDisplayName]);
 
   // Center view mode: "chat" (default ChatGPT UI) | "analytics" (full charts & goals)
   const [activeCenterView, setActiveCenterView] = useState<"chat" | "analytics">("chat");
@@ -291,10 +301,24 @@ export function MemberDashboardView({
       timestamp: "Just now",
     },
   ]);
+
+  useEffect(() => {
+    setChatMessages((prev) =>
+      prev.map((msg) =>
+        msg.id === "initial-welcome"
+          ? {
+              ...msg,
+              text: `Hello ${firstName}! I am your PeerCove Wellbeing & Intake Companion. Whether you'd like to talk in English, Hindi, or Hinglish, try a calming 4-7-8 grounding exercise, or connect with a verified Peer Listener, I am here to support you. How are you feeling today?`,
+            }
+          : msg
+      )
+    );
+  }, [firstName]);
   const [chatInput, setChatInput] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
   const [crisisDetected, setCrisisDetected] = useState(false);
   const [isCrisisBannerDismissed, setIsCrisisBannerDismissed] = useState(false);
+  const [companionAuthError, setCompanionAuthError] = useState<string | null>(null);
   const [chatSessionId, setChatSessionId] = useState<string | null>(null);
   const [activeThreadId, setActiveThreadId] = useState<string>(() =>
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -312,7 +336,6 @@ export function MemberDashboardView({
   const [isTranscribingVoice, setIsTranscribingVoice] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
-  const [autoVoiceReply, setAutoVoiceReply] = useState(false);
 
   const isVoiceInputRef = useRef(false);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
@@ -671,8 +694,7 @@ export function MemberDashboardView({
 
   // Check Deterministic Safety Circuit Breaker (<2ms latency)
   const checkSafetyCircuitBreaker = (text: string): boolean => {
-    const lower = text.toLowerCase();
-    const hasCrisis = CRISIS_TRIGGER_KEYWORDS.some((kw) => lower.includes(kw));
+    const hasCrisis = matchesCrisisTrigger(text);
     if (hasCrisis) {
       setCrisisDetected(true);
       setIsCrisisBannerDismissed(false);
@@ -771,6 +793,7 @@ export function MemberDashboardView({
   const handleSendChatMessage = async (presetText?: string) => {
     const textToSend = (presetText || chatInput).trim();
     if (!textToSend || isStreaming) return;
+    setCompanionAuthError(null);
 
     const triggeredByVoice = isVoiceInputRef.current;
     isVoiceInputRef.current = false;
@@ -795,6 +818,7 @@ export function MemberDashboardView({
     if (checkSafetyCircuitBreaker(textToSend)) {
       const safetyText =
         "I hear how much pain you are holding right now. Because your life and well-being are what matter most, please know that you are not alone. Free, 24/7 human crisis support is standing by for you right now (Tele-MANAS: 14416 · Emergency: 112 / 988).";
+      const crisisSurface = buildLocalCrisisA2UISurface(chatSessionId);
       setChatMessages((prev) => [
         ...prev,
         {
@@ -802,6 +826,7 @@ export function MemberDashboardView({
           sender: "companion",
           text: safetyText,
           timestamp: "Just now",
+          a2uiSurface: crisisSurface,
         },
       ]);
       setActiveAgentInfo({
@@ -860,6 +885,18 @@ export function MemberDashboardView({
       });
 
       if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          const errData = await res.json().catch(() => ({}));
+          const authMsg =
+            (typeof errData?.detail === "string" && errData.detail) ||
+            (typeof errData?.error === "string" && errData.error) ||
+            "Your PeerCove session is missing or expired. Please sign in again.";
+          setCompanionAuthError(authMsg);
+          toast.error("Authentication required", { description: authMsg });
+          const authErr = new Error(authMsg) as Error & { isAuthError?: boolean };
+          authErr.isAuthError = true;
+          throw authErr;
+        }
         throw new Error("AI Companion service unavailable");
       }
 
@@ -870,123 +907,94 @@ export function MemberDashboardView({
       }
 
       if (res.body) {
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let accumulated = "";
-        let leftover = "";
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          const chunk = decoder.decode(value, { stream: true });
-          const lines = (leftover + chunk).split("\n");
-          leftover = lines.pop() ?? "";
-
-          for (const rawLine of lines) {
-            const trimmed = rawLine.trim();
-            if (!trimmed || trimmed.startsWith(":") || trimmed === "data: [DONE]") continue;
-
-            let line = trimmed;
-            if (/^data:\s*/i.test(line)) {
-              line = line.replace(/^data:\s*/i, "").trim();
+        const applySseEvent = (ev: ParsedIntakeSseEvent) => {
+          if (ev.a2uiSurface) {
+            capturedA2UISurface = ev.a2uiSurface;
+          }
+          if (ev.errorMessage) {
+            toast.error(ev.errorMessage);
+          }
+          if (ev.agentEnd) {
+            const parsed = ev.agentEnd;
+            if (parsed.a2ui_surface) {
+              capturedA2UISurface = parsed.a2ui_surface;
             }
-            if (!line || line === "[DONE]") continue;
-
-            try {
-              const parsed = JSON.parse(line);
-              if (parsed.type === "text_delta" && parsed.data?.content) {
-                accumulated += parsed.data.content;
-              } else if (parsed.type === "a2ui_surface" && parsed.surface) {
-                capturedA2UISurface = parsed.surface as PeerCoveA2UISurface;
-              } else if (parsed.type === "agent_end") {
-                if (parsed.a2ui_surface) {
-                  capturedA2UISurface = parsed.a2ui_surface as PeerCoveA2UISurface;
-                }
-                if (parsed.session_id) {
-                  if (!chatSessionId) setChatSessionId(parsed.session_id);
-                  finalAgentMeta.agentSessionId = parsed.session_id;
-                }
-                if (typeof parsed.active_tier === "number") {
-                  finalAgentMeta.activeTier = parsed.active_tier;
-                }
-                if (parsed.is_crisis) {
-                  setCrisisDetected(true);
-                  setIsCrisisBannerDismissed(false);
-                  finalAgentMeta.isCrisis = true;
-                }
-                if (parsed.saga_status) {
-                  finalAgentMeta.sagaStatus = parsed.saga_status;
-                }
-                if (parsed.matched_listener_name) {
-                  finalAgentMeta.matchedListenerName = parsed.matched_listener_name;
-                }
-                setActiveAgentInfo({
-                  node: parsed.active_node || "intake",
-                  tier: typeof parsed.active_tier === "number" ? parsed.active_tier : 1,
-                  triageScore: typeof parsed.triage_score === "number" ? parsed.triage_score : null,
-                  sentinelMs: typeof parsed.sentinel_latency_ms === "number" ? parsed.sentinel_latency_ms : null,
-                  sagaStatus: parsed.saga_status || null,
-                  matchedListenerName: parsed.matched_listener_name || null,
-                });
-                if (parsed.saga_status === "AWAITING_HUMAN_ACCEPTANCE") {
-                  toast.info("Peer Listener Match Initiated", {
-                    description: parsed.matched_listener_name
-                      ? `${parsed.matched_listener_name} notified — awaiting listener acceptance.`
-                      : "Workflow checkpointed — awaiting peer listener acceptance.",
-                  });
-                }
-              } else if (typeof parsed.content === "string") {
-                accumulated += parsed.content;
-              }
-            } catch {
-              // If not JSON and not SSE meta, append as plain text
-              if (!line.startsWith("{") && !line.startsWith("data:") && !line.includes('"type"')) {
-                accumulated += line;
+            if (parsed.session_id) {
+              if (!chatSessionId) setChatSessionId(parsed.session_id);
+              finalAgentMeta.agentSessionId = parsed.session_id;
+            }
+            if (typeof parsed.active_tier === "number") {
+              finalAgentMeta.activeTier = parsed.active_tier;
+            }
+            if (parsed.is_crisis) {
+              setCrisisDetected(true);
+              setIsCrisisBannerDismissed(false);
+              finalAgentMeta.isCrisis = true;
+              if (!capturedA2UISurface) {
+                capturedA2UISurface = buildLocalCrisisA2UISurface(
+                  parsed.session_id || chatSessionId,
+                );
               }
             }
+            if (parsed.saga_status) {
+              finalAgentMeta.sagaStatus = parsed.saga_status;
+            }
+            if (parsed.matched_listener_name) {
+              finalAgentMeta.matchedListenerName = parsed.matched_listener_name;
+            }
+            setActiveAgentInfo({
+              node: parsed.active_node || "intake",
+              tier: typeof parsed.active_tier === "number" ? parsed.active_tier : 1,
+              triageScore: typeof parsed.triage_score === "number" ? parsed.triage_score : null,
+              sentinelMs:
+                typeof parsed.sentinel_latency_ms === "number"
+                  ? parsed.sentinel_latency_ms
+                  : null,
+              sagaStatus: parsed.saga_status || null,
+              matchedListenerName: parsed.matched_listener_name || null,
+            });
+            if (parsed.saga_status === "AWAITING_HUMAN_ACCEPTANCE") {
+              toast.info("Peer Listener Match Initiated", {
+                description: parsed.matched_listener_name
+                  ? `${parsed.matched_listener_name} notified — awaiting listener acceptance.`
+                  : "Workflow checkpointed — awaiting peer listener acceptance.",
+              });
+            }
           }
+        };
 
-          if (checkSafetyCircuitBreaker(accumulated)) {
-            finalAgentMeta.isCrisis = true;
-            reader.cancel();
-            break;
-          }
-
-          setChatMessages((prev) =>
-            prev.map((m) =>
-              m.id === agentMsgId
-                ? { ...m, text: accumulated, a2uiSurface: capturedA2UISurface ?? m.a2uiSurface }
-                : m
-            )
-          );
-        }
-
-        // Process leftover buffer if present
-        if (leftover.trim()) {
-          let line = leftover.trim();
-          if (/^data:\s*/i.test(line)) {
-            line = line.replace(/^data:\s*/i, "").trim();
-          }
-          if (line && line !== "[DONE]") {
-            try {
-              const parsed = JSON.parse(line);
-              if (parsed.type === "text_delta" && parsed.data?.content) {
-                accumulated += parsed.data.content;
-              }
-            } catch {
-              if (!line.startsWith("{") && !line.startsWith("data:") && !line.includes('"type"')) {
-                accumulated += line;
-              }
+        const streamResult = await consumeIntakeSseStream(res.body, {
+          sessionId: finalAgentMeta.agentSessionId,
+          checkCrisisTrigger: checkSafetyCircuitBreaker,
+          onEvent: applySseEvent,
+          onUpdate: ({ text, a2uiSurface, isCrisis }) => {
+            if (a2uiSurface) {
+              capturedA2UISurface = a2uiSurface;
+            }
+            if (isCrisis) {
+              finalAgentMeta.isCrisis = true;
+              setCrisisDetected(true);
+              setIsCrisisBannerDismissed(false);
             }
             setChatMessages((prev) =>
-              prev.map((m) => (m.id === agentMsgId ? { ...m, text: accumulated } : m))
+              prev.map((m) =>
+                m.id === agentMsgId
+                  ? { ...m, text, a2uiSurface: a2uiSurface ?? m.a2uiSurface }
+                  : m
+              )
             );
-          }
-        }
+          },
+        });
 
-        finalAccumulated = accumulated;
-        if ((triggeredByVoice || autoVoiceReply) && accumulated.trim()) {
-          playSpeechAudio(accumulated, agentMsgId);
+        finalAccumulated = streamResult.text;
+        if (streamResult.a2uiSurface) {
+          capturedA2UISurface = streamResult.a2uiSurface;
+        }
+        if (streamResult.isCrisis) {
+          finalAgentMeta.isCrisis = true;
+        }
+        if (triggeredByVoice && streamResult.text.trim()) {
+          playSpeechAudio(streamResult.text, agentMsgId);
         }
       } else {
         const data = await res.json();
@@ -995,11 +1003,21 @@ export function MemberDashboardView({
         setChatMessages((prev) =>
           prev.map((m) => (m.id === agentMsgId ? { ...m, text: reply } : m))
         );
-        if ((triggeredByVoice || autoVoiceReply) && reply.trim()) {
+        if (triggeredByVoice && reply.trim()) {
           playSpeechAudio(reply, agentMsgId);
         }
       }
-    } catch {
+    } catch (err: any) {
+      if (err?.isAuthError) {
+        const authReply =
+          "Your PeerCove session needs to be refreshed before the AI Companion can respond. Please sign in again to continue.";
+        finalAccumulated = "";
+        setChatMessages((prev) =>
+          prev.map((m) => (m.id === agentMsgId ? { ...m, text: authReply } : m))
+        );
+        return;
+      }
+
       // Non-clinical stepped-care contextual fallback
       let fallbackReply = "Thank you for sharing this with me. Take a gentle breath. I am listening, and you don't have to navigate this alone.";
       const lower = textToSend.toLowerCase();
@@ -1024,7 +1042,7 @@ export function MemberDashboardView({
       setChatMessages((prev) =>
         prev.map((m) => (m.id === agentMsgId ? { ...m, text: fallbackReply } : m))
       );
-      if ((triggeredByVoice || autoVoiceReply) && fallbackReply.trim()) {
+      if (triggeredByVoice && fallbackReply.trim()) {
         playSpeechAudio(fallbackReply, agentMsgId);
       }
     } finally {
@@ -1062,8 +1080,12 @@ export function MemberDashboardView({
       if (res.ok) {
         const payload = await res.json();
         const data = payload.data || payload;
-        if (data.displayName || data.summary?.displayName) {
-          setDisplayName(data.displayName || data.summary.displayName);
+        const fetchedName = data.displayName || data.summary?.displayName;
+        if (fetchedName && fetchedName !== data.userId) {
+          setDisplayName(fetchedName);
+          if (payload.source !== "fallback") {
+            setHasDbDisplayName(true);
+          }
         }
         const rawSessions = data.recentSessions || data.conversations;
         if (rawSessions && Array.isArray(rawSessions)) {
@@ -1448,9 +1470,6 @@ export function MemberDashboardView({
                     <Badge variant="outline" className="font-mono text-[10px] border-emerald-500/40 bg-emerald-50/50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300">
                       Node: {activeAgentInfo.node}
                     </Badge>
-                    <Badge variant="secondary" className="text-[10px]">
-                      Tier {activeAgentInfo.tier}
-                    </Badge>
                     {activeAgentInfo.triageScore != null && (
                       <Badge variant="outline" className="text-[10px] font-mono">
                         Triage: {activeAgentInfo.triageScore}/10
@@ -1498,6 +1517,42 @@ export function MemberDashboardView({
                   ))}
                 </div>
               )}
+              {/* Auth Warning Banner if Companion Session Expired / Unauthenticated */}
+              {companionAuthError && (
+                <div className="mb-3 rounded-2xl border border-amber-500/70 bg-amber-50 p-3.5 text-amber-950 dark:bg-amber-950/40 dark:text-amber-100 shrink-0">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <Lock className="size-4 text-amber-600 shrink-0 mt-0.5" />
+                      <div className="space-y-1">
+                        <p className="font-semibold text-xs text-amber-900 dark:text-amber-200">
+                          Session Authentication Required
+                        </p>
+                        <p className="text-xs text-amber-800 dark:text-amber-300">
+                          {companionAuthError}
+                        </p>
+                        <div className="pt-1">
+                          <Link
+                            href="/login"
+                            className="inline-flex items-center gap-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-medium px-3 py-1.5 transition-colors"
+                          >
+                            Sign In Again
+                            <ArrowRight className="size-3" />
+                          </Link>
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCompanionAuthError(null)}
+                      title="Dismiss authentication notice"
+                      className="text-amber-700 hover:text-amber-900 dark:text-amber-300 p-1 rounded-lg hover:bg-amber-200/50 transition-colors shrink-0"
+                    >
+                      <X className="size-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Emergency Banner if Safety Circuit Breaker Tripped */}
               {crisisDetected && !isCrisisBannerDismissed && (
                 <div className="mb-3 rounded-2xl border-2 border-rose-500 bg-rose-50 p-3.5 text-rose-950 dark:bg-rose-950/40 dark:text-rose-100 animate-in fade-in duration-300 shrink-0">
@@ -1610,7 +1665,7 @@ export function MemberDashboardView({
 
                 {/* Message Stream */}
                 {chatMessages.map((msg) => {
-                  if (msg.sender === "companion" && !msg.text && isStreaming) {
+                  if (msg.sender === "companion" && !msg.text && !msg.a2uiSurface && isStreaming) {
                     return null;
                   }
                   return (
@@ -1743,33 +1798,6 @@ export function MemberDashboardView({
                     ) : (
                       <Mic className={`size-4 ${isRecordingVoice ? "animate-bounce" : ""}`} />
                     )}
-                  </button>
-
-                  <Link
-                    href="/peercove/member/voice"
-                    title="Open Live Voice Call Room"
-                    className="size-9 rounded-2xl bg-muted text-muted-foreground hover:text-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 flex items-center justify-center shrink-0 transition-colors"
-                  >
-                    <Headphones className="size-4" />
-                  </Link>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAutoVoiceReply((prev) => {
-                        const next = !prev;
-                        toast.info(next ? "Voice Auto-Read ON: Companion will speak replies" : "Voice Auto-Read OFF");
-                        return next;
-                      });
-                    }}
-                    title={autoVoiceReply ? "Voice reply active (Click to disable auto-speaking)" : "Click to enable auto-spoken voice replies"}
-                    className={`size-9 rounded-2xl flex items-center justify-center shrink-0 transition-all ${
-                      autoVoiceReply
-                        ? "bg-emerald-600 text-white shadow-xs"
-                        : "bg-muted text-muted-foreground hover:text-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-                    }`}
-                  >
-                    {autoVoiceReply ? <Volume2 className="size-4 animate-pulse" /> : <VolumeX className="size-4" />}
                   </button>
 
                   <Input

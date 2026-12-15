@@ -53,15 +53,16 @@ async def start_durable_workflow(
 
     # Ensure a WorkflowDefinition row exists for the process_definition_id
     def_res = await db.execute(
-        select(WorkflowDefinition).where(WorkflowDefinition.code == payload.process_definition_id)
+        select(WorkflowDefinition).where(WorkflowDefinition.process_code == payload.process_definition_id)
     )
     defn = def_res.scalar_one_or_none()
     if not defn:
         defn = WorkflowDefinition(
             id=uuid.uuid4(),
-            code=payload.process_definition_id,
-            name=f"PeerCove Process {payload.process_definition_id}",
+            process_code=payload.process_definition_id,
             version="1.0",
+            status="active",
+            policy_version="v1.0",
         )
         db.add(defn)
         await db.flush()

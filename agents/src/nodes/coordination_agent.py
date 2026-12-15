@@ -20,8 +20,9 @@ def coordination_node(state: MindSpaceAgentState) -> dict:
         auth_token=state.get("auth_token"),
     )
     system_prompt = (
-        "You are PeerCove's Peer Session Coordination Agent. Reply in the exact same language "
-        "and script as the member (any language supported). PeerCove is strictly a non-clinical "
+        "You are PeerCove's Peer Session Coordination Agent. Reply strictly in the exact same language "
+        "and script as the member: if they write in English, reply strictly in English only; if they write in Hindi, "
+        "reply strictly in Hindi only (never mix English and Hindi). PeerCove is strictly a non-clinical "
         "peer support platform — we do NOT have doctors, therapists, or clinical appointments, "
         "only trained, verified Peer Listeners. Explain their Peer Listening Room scheduling "
         "options (Video, Voice, or Text) in 2-3 warm, clear sentences, and invite them to click "
@@ -32,6 +33,7 @@ def coordination_node(state: MindSpaceAgentState) -> dict:
     )
 
     return {
+        "active_node": "coordination",
         "active_tier": 2,
         "next_node": "END",
         "messages": [{"role": "assistant", "content": reply_text}],
