@@ -11,6 +11,7 @@ import { NavUser } from "../NavUser";
 import { ThemeSwitcher } from "@/theme/ThemeSwitcher";
 import BreadCrumb from "@/modules/client/shared/components/BreadCrumb";
 import { useRouteConfig } from "@/modules/client/shared/hooks/useRouteConfig";
+import { usePathname } from "@/i18n/navigation";
 
 type TUser = {
   name: string;
@@ -25,6 +26,8 @@ const AppNavbar = ({ user, apps }: { user: TUser; apps: any[] }) => {
   const [scrolled, setScrolled] = useState(false);
   const headerRef = useRef<HTMLElement>(null);
   const { navbarBreadcrumbs } = useRouteConfig();
+  const pathname = usePathname();
+  const isMemberChatbotView = pathname.startsWith("/peercove/member");
 
   useEffect(() => {
     const handleScroll = () => {
@@ -45,11 +48,15 @@ const AppNavbar = ({ user, apps }: { user: TUser; apps: any[] }) => {
     >
       <nav className="flex items-center justify-between p-4">
         <div className="flex items-center gap-3">
-          <SidebarTrigger
-            className="cursor-pointer max-md:scale-125"
-            variant="outline"
-          />
-          <Separator orientation="vertical" className="h-6!" />
+          {!isMemberChatbotView && (
+            <>
+              <SidebarTrigger
+                className="cursor-pointer max-md:scale-125"
+                variant="outline"
+              />
+              <Separator orientation="vertical" className="h-6!" />
+            </>
+          )}
           <CommandSearch orgId={user.activeOrganizationId} />
           {navbarBreadcrumbs && (
             <>

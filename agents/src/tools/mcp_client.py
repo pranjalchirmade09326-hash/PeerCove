@@ -19,7 +19,6 @@ logger = logging.getLogger(__name__)
 class MCPToolExecutionError(Exception):
     """Raised when an MCP tool call returns a JSON-RPC or HTTP error."""
 
-
 def resolve_mcp_gateway_url() -> str:
     explicit_gateway = (os.getenv("MCP_GATEWAY_URL") or "").strip()
     if explicit_gateway:

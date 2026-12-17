@@ -82,6 +82,11 @@ export function PeerCoveSidebar({ user }: { user: SidebarUser }) {
   const segments = pathname.split("/").filter(Boolean);
   const role = segments[0] === "peercove" ? getDashboardRole(segments[1] ?? "") : undefined;
 
+  // Member workspace uses a full-width chatbot-first interface without left-side menus
+  if (role?.id === "member") {
+    return null;
+  }
+
   return (
     <Sidebar collapsible="icon" side="left">
       <SidebarHeader>

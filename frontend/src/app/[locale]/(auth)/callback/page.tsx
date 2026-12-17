@@ -11,7 +11,6 @@
  *  5. On failure, render an error UI with a back-to-login button.
  */
 "use client";
-
 import { useEffect, useState, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { HeartPulse } from "lucide-react";
