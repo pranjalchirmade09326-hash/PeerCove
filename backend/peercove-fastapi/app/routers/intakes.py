@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends
 from app.core.security import get_current_user_id
 from app.schemas.intake import IntakeCreate, IntakeUpdate, IntakeResponseCreate
 from app.services.intake_service import IntakeService, get_intake_service
+from app.services.member_service import MemberService, get_member_service
 
 router = APIRouter(prefix="/api/v1/intakes", tags=["Intakes"])
 
@@ -13,6 +14,16 @@ async def list_intakes(
     service: IntakeService = Depends(get_intake_service),
 ):
     return await service.list_intakes(user_id, limit=limit)
+
+
+@router.post("/consent")
+async def record_intake_consent(
+    payload: dict,
+    user_id: str = Depends(get_current_user_id),
+    member_service: MemberService = Depends(get_member_service),
+):
+    """Spec alias for POST /api/v1/consents (Journey 1: Informed Consent Setup)."""
+    return await member_service.create_consent(user_id, payload)
 
 
 @router.post("")

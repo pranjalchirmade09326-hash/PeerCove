@@ -40,6 +40,12 @@ class Settings(BaseSettings):
     AUTH_ISSUER: str = "http://localhost:5001"
     AUTH_AUDIENCE: str = "peercove-api"
     AUTH_JWKS_URL: str = "http://localhost:5001/api/auth/jwks"
+
+    # Temporal & Redis Infrastructure (Optional; falls back to DB-backed in-process mode)
+    REDIS_URL: Optional[str] = None
+    TEMPORAL_ADDRESS: Optional[str] = None
+    TEMPORAL_NAMESPACE: str = "default"
+    TEMPORAL_TASK_QUEUE: str = "peercove-workflows"
     
     # CORS
     CORS_ORIGINS: Union[List[str], str] = [

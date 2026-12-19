@@ -214,7 +214,7 @@ export function McpPage({ session }: { session: AuthResponse | null }) {
                   <OAuthPkceButton href="/signup" size="lg" className="rounded-full px-8">
                     Get started <ArrowRight className="ml-2 w-4 h-4" />
                   </OAuthPkceButton>
-                  <Link href="/demo-login">
+                  <Link href="/login">
                     <Button variant="outline" size="lg" className="rounded-full px-7">
                       Explore 5-role demo
                     </Button>
@@ -525,7 +525,7 @@ export function McpPage({ session }: { session: AuthResponse | null }) {
                   <OAuthPkceButton href="/signup" size="lg" className="rounded-full px-10 h-12">
                     Get started <ArrowRight className="ml-2 w-4 h-4" />
                   </OAuthPkceButton>
-                  <Link href="/demo-login">
+                  <Link href="/login">
                     <Button variant="outline" size="lg" className="rounded-full px-8 h-12">
                       Explore 5-role demo
                     </Button>

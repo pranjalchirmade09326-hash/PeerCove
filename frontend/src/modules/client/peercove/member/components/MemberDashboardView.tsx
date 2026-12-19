@@ -1679,7 +1679,7 @@ export function MemberDashboardView({
                         </div>
                       )}
                       <div
-                        className={`max-w-[82%] sm:max-w-[75%] rounded-3xl p-4 text-xs sm:text-sm leading-relaxed ${
+                        className={`max-w-[92%] sm:max-w-[75%] rounded-3xl p-3 sm:p-4 text-xs sm:text-sm leading-relaxed ${
                           msg.sender === "user"
                             ? "bg-[#236B54] text-white rounded-br-sm shadow-xs"
                             : "bg-muted/70 text-foreground border border-border/50 rounded-bl-sm"

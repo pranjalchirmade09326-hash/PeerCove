@@ -276,7 +276,7 @@ export default function SignupPage() {
                 </>
               ) : (
                 <>
-                  Create Account & Enter Workspace
+                  Create Account
                   <ArrowRight className="w-4 h-4 ml-2" />
                 </>
               )}
@@ -301,10 +301,6 @@ export default function SignupPage() {
               Sign In
             </Link>
           </p>
-          <div className="flex items-center justify-center gap-1.5 text-[11px] text-muted-foreground/80">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Encrypted zero-knowledge sessions · End-to-end privacy</span>
-          </div>
         </CardFooter>
       </Card>
     </div>

@@ -1,6 +1,10 @@
 export const peercoveRoleWorkspaces = {
   member: "/peercove/member",
   listener: "/peercove/listener",
+  counsellor: "/peercove/listener",
+  clinical_psychologist: "/peercove/listener",
+  "clinical-psychologist": "/peercove/listener",
+  psychiatrist: "/peercove/listener",
   listener_supervisor: "/peercove/listener-supervisor",
   "listener-supervisor": "/peercove/listener-supervisor",
   supervisor: "/peercove/listener-supervisor",
@@ -23,6 +27,10 @@ const rolePriority: PeerCoveRoleCode[] = [
   "safety_operations",
   "safety-operations",
   "safety",
+  "psychiatrist",
+  "clinical_psychologist",
+  "clinical-psychologist",
+  "counsellor",
   "listener_supervisor",
   "listener-supervisor",
   "supervisor",
@@ -33,6 +41,9 @@ const rolePriority: PeerCoveRoleCode[] = [
 export function normalizeRoleCode(role?: string | null): PeerCoveRoleCode | null {
   if (!role || typeof role !== "string") return null;
   const lower = role.trim().toLowerCase().replace(/[-_]/g, "");
+  if (lower.includes("psychiatrist")) return "psychiatrist";
+  if (lower.includes("psychologist")) return "clinical_psychologist";
+  if (lower.includes("counsellor") || lower.includes("counselor") || lower.includes("therapist")) return "counsellor";
   if (lower.includes("supervisor")) return "listener_supervisor";
   if (lower.includes("safety")) return "safety_operations_specialist";
   if (lower.includes("admin")) return "platform_administrator";

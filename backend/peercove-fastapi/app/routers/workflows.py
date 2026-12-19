@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.event_bus import dispatch_temporal_workflow, publish_outbox_event
 from app.core.security import get_current_user_id
 from app.models.operations import OutboxEvent, WorkflowDefinition, WorkflowExecution
 
@@ -77,11 +78,17 @@ async def start_durable_workflow(
     )
     db.add(wf)
     await db.commit()
+    dispatch_info = await dispatch_temporal_workflow(
+        workflow_name=payload.workflow_key,
+        workflow_id=wf_key,
+        payload=payload.context,
+    )
     return {
         "execution_id": str(wf.id),
         "temporal_workflow_id": wf.temporal_workflow_id,
         "status": wf.status,
         "idempotent_replay": False,
+        "orchestration_mode": dispatch_info["mode"],
     }
 
 
@@ -151,13 +158,19 @@ async def list_dead_letter_events(
 
 
 async def process_pending_outbox_events(db: AsyncSession) -> int:
-    """Process pending outbox events and mark published timestamp."""
+    """Process pending outbox events via Redis/in-process event bus and mark published timestamp."""
     res = await db.execute(
         select(OutboxEvent).where(OutboxEvent.published_at.is_(None)).limit(20)
     )
     events = res.scalars().all()
     now = datetime.now(timezone.utc)
     for evt in events:
+        await publish_outbox_event(
+            event_type=evt.event_type,
+            aggregate_type=evt.aggregate_type,
+            aggregate_id=evt.aggregate_id,
+            payload=evt.payload or {},
+        )
         evt.published_at = now
     if events:
         await db.commit()

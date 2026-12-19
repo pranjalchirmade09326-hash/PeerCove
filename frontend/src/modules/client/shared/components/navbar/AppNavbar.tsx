@@ -46,26 +46,28 @@ const AppNavbar = ({ user, apps }: { user: TUser; apps: any[] }) => {
         scrolled && "shadow-sm",
       )}
     >
-      <nav className="flex items-center justify-between p-4">
-        <div className="flex items-center gap-3">
+      <nav className="flex items-center justify-between gap-2 p-2.5 sm:p-4">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           {!isMemberChatbotView && (
             <>
               <SidebarTrigger
-                className="cursor-pointer max-md:scale-125"
+                className="cursor-pointer shrink-0"
                 variant="outline"
               />
               <Separator orientation="vertical" className="h-6!" />
             </>
           )}
-          <CommandSearch orgId={user.activeOrganizationId} />
+          <div className="hidden sm:block">
+            <CommandSearch orgId={user.activeOrganizationId} />
+          </div>
           {navbarBreadcrumbs && (
             <>
-              <Separator orientation="vertical" className="h-6!" />
-              <BreadCrumb className="[&_ol]:gap-1.5 [&_a]:text-sm [&_.text-primary]:text-sm" />
+              <Separator orientation="vertical" className="hidden sm:block h-6!" />
+              <BreadCrumb className="[&_ol]:gap-1.5 [&_a]:text-sm [&_.text-primary]:text-sm truncate" />
             </>
           )}
         </div>
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-2 sm:gap-4 shrink-0">
           <ThemeSwitcher />
           <Bell className="h-5 w-5 text-zinc-500 dark:text-zinc-300 cursor-pointer" />
           <AppLauncher apps={apps} />

@@ -29,6 +29,9 @@ import {
 export type PeerCoveRoleId =
   | "member"
   | "listener"
+  | "counsellor"
+  | "clinical-psychologist"
+  | "psychiatrist"
   | "listener-supervisor"
   | "safety-operations"
   | "platform-administrator";
@@ -490,14 +493,61 @@ export const dashboardRoles: DashboardRole[] = [
   },
 ];
 
+const clinicalRolePresets: Record<string, DashboardRole> = {
+  counsellor: {
+    id: "counsellor",
+    title: "Counsellor",
+    shortTitle: "Counsellor",
+    description: "Tier 3 licensed therapy consultations, intake assessments, clinical notes, and care plans.",
+    icon: ClipboardCheck,
+    accent: "bg-teal-100 text-teal-700 dark:bg-teal-950 dark:text-teal-300",
+    welcome: "Clinical Counselling & Listener Workspace",
+    summary: "Conduct teletherapy consultations, record assessments, and manage signed SOAP/DAP clinical notes.",
+    metrics: [],
+    activities: [],
+    sections: [],
+  },
+  "clinical-psychologist": {
+    id: "clinical-psychologist",
+    title: "Clinical Psychologist",
+    shortTitle: "Psychologist",
+    description: "Tier 3 diagnostic assessments (PHQ-9/GAD-7/PCL-5), clinical episodes, and immutable EMR notes.",
+    icon: ShieldCheck,
+    accent: "bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300",
+    welcome: "Clinical Psychology & Listener Workspace",
+    summary: "Administer standardized clinical screeners, document DSM-5/ICD-11 conditions, and sign immutable EMR notes.",
+    metrics: [],
+    activities: [],
+    sections: [],
+  },
+  psychiatrist: {
+    id: "psychiatrist",
+    title: "Psychiatrist",
+    shortTitle: "Psychiatrist",
+    description: "Full Tier 3 psychiatric evaluations, DSM-5/ICD-11 diagnoses, immutable notes, and prescriptions.",
+    icon: Shield,
+    accent: "bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300",
+    welcome: "Psychiatric Care & Listener Workspace",
+    summary: "Perform psychiatric evaluations, sign immutable EMR notes, and author MedicationRequest prescriptions.",
+    metrics: [],
+    activities: [],
+    sections: [],
+  },
+};
+
 export function getDashboardRole(roleId: string): DashboardRole | undefined {
   const normalizedId =
-    roleId === "supervisor" || roleId === "listener_supervisor"
+    roleId === "clinical_psychologist"
+      ? "clinical-psychologist"
+      : roleId === "supervisor" || roleId === "listener_supervisor"
       ? "listener-supervisor"
       : roleId === "safety" || roleId === "safety_operations" || roleId === "safety_operations_specialist"
       ? "safety-operations"
       : roleId === "admin" || roleId === "platform_administrator"
       ? "platform-administrator"
       : roleId;
-  return dashboardRoles.find((role) => role.id === normalizedId || role.id === roleId);
+  return (
+    clinicalRolePresets[normalizedId] ||
+    dashboardRoles.find((role) => role.id === normalizedId || role.id === roleId)
+  );
 }

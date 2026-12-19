@@ -12,6 +12,10 @@ import {
 const slugToRole: Record<string, PeerCoveRoleCode> = {
   member: "member",
   listener: "listener",
+  counsellor: "counsellor",
+  "clinical-psychologist": "clinical_psychologist",
+  clinical_psychologist: "clinical_psychologist",
+  psychiatrist: "psychiatrist",
   "listener-supervisor": "listener_supervisor",
   listener_supervisor: "listener_supervisor",
   supervisor: "listener_supervisor",
@@ -41,6 +45,16 @@ export async function enforcePeerCoveRoleAccess(slug: string): Promise<void> {
     .split(",")
     .map((role) => normalizeRoleCode(role.trim()))
     .filter((role): role is PeerCoveRoleCode => role !== null);
+
+  // Unified Listener + Tier 3 Clinical workspace allows listener, counsellor, clinical_psychologist, psychiatrist
+  if (
+    required === "listener" &&
+    roles.some((r) =>
+      ["listener", "counsellor", "clinical_psychologist", "psychiatrist"].includes(r),
+    )
+  ) {
+    return;
+  }
 
   // Legacy/dev roles (e.g. "patient") have no PeerCove workspace of their
   // own; redirecting them here would loop, so let the dashboard render.

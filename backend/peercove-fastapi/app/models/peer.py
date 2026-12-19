@@ -10,6 +10,7 @@ def utcnow():
 
 class ListenerProfile(Base):
     __tablename__ = "listener_profiles"
+    __table_args__ = {"schema": "peer_support"}
     
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id = Column(Text, ForeignKey("app_principals.user_id"), nullable=False, unique=True)
@@ -37,9 +38,10 @@ class ListenerProfile(Base):
 
 class ListenerAvailability(Base):
     __tablename__ = "listener_availability"
+    __table_args__ = {"schema": "peer_support"}
     
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    listener_id = Column(UUID(as_uuid=True), ForeignKey("listener_profiles.id"), nullable=False)
+    listener_id = Column(UUID(as_uuid=True), ForeignKey("peer_support.listener_profiles.id"), nullable=False)
     starts_at = Column(DateTime(timezone=True), nullable=False)
     ends_at = Column(DateTime(timezone=True), nullable=False)
     availability_state = Column(Text, default="available", nullable=False)
@@ -48,6 +50,7 @@ class ListenerAvailability(Base):
 
 class ListenerMatchRequest(Base):
     __tablename__ = "listener_match_requests"
+    __table_args__ = {"schema": "peer_support"}
     
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     member_id = Column(Text, ForeignKey("app_principals.user_id"), nullable=False)
@@ -64,10 +67,11 @@ class ListenerMatchRequest(Base):
 
 class ListenerMatch(Base):
     __tablename__ = "listener_matches"
+    __table_args__ = {"schema": "peer_support"}
     
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    request_id = Column(UUID(as_uuid=True), ForeignKey("listener_match_requests.id"), nullable=False)
-    listener_id = Column(UUID(as_uuid=True), ForeignKey("listener_profiles.id"), nullable=False)
+    request_id = Column(UUID(as_uuid=True), ForeignKey("peer_support.listener_match_requests.id"), nullable=False)
+    listener_id = Column(UUID(as_uuid=True), ForeignKey("peer_support.listener_profiles.id"), nullable=False)
     match_state = Column(Text, default="offered", nullable=False)
     offered_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     accepted_at = Column(DateTime(timezone=True), nullable=True)
@@ -76,11 +80,12 @@ class ListenerMatch(Base):
 
 class PeerConversation(Base):
     __tablename__ = "peer_conversations"
+    __table_args__ = {"schema": "peer_support"}
     
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    match_id = Column(UUID(as_uuid=True), ForeignKey("listener_matches.id"), nullable=False, unique=True)
+    match_id = Column(UUID(as_uuid=True), ForeignKey("peer_support.listener_matches.id"), nullable=False, unique=True)
     member_id = Column(Text, ForeignKey("app_principals.user_id"), nullable=False)
-    listener_id = Column(UUID(as_uuid=True), ForeignKey("listener_profiles.id"), nullable=False)
+    listener_id = Column(UUID(as_uuid=True), ForeignKey("peer_support.listener_profiles.id"), nullable=False)
     channel = Column(Text, nullable=False)
     conversation_state = Column(Text, default="open", nullable=False)
     started_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -91,9 +96,10 @@ class PeerConversation(Base):
 
 class PeerMessage(Base):
     __tablename__ = "peer_messages"
+    __table_args__ = {"schema": "peer_support"}
     
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    conversation_id = Column(UUID(as_uuid=True), ForeignKey("peer_conversations.id"), nullable=False)
+    conversation_id = Column(UUID(as_uuid=True), ForeignKey("peer_support.peer_conversations.id"), nullable=False)
     sequence_no = Column(Integer, nullable=False)
     sender_user_id = Column(Text, nullable=False)
     content_ciphertext = Column(LargeBinary, nullable=False)
@@ -106,11 +112,12 @@ class PeerMessage(Base):
 
 class PeerSoapRecord(Base):
     __tablename__ = "peer_soap_records"
+    __table_args__ = {"schema": "peer_support"}
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    conversation_id = Column(UUID(as_uuid=True), ForeignKey("peer_conversations.id"), nullable=False, unique=True)
+    conversation_id = Column(UUID(as_uuid=True), ForeignKey("peer_support.peer_conversations.id"), nullable=False, unique=True)
     member_id = Column(Text, ForeignKey("app_principals.user_id"), nullable=False)
-    listener_id = Column(UUID(as_uuid=True), ForeignKey("listener_profiles.id"), nullable=False)
+    listener_id = Column(UUID(as_uuid=True), ForeignKey("peer_support.listener_profiles.id"), nullable=False)
     subjective_ciphertext = Column(LargeBinary, nullable=False)
     objective_ciphertext = Column(LargeBinary, nullable=False)
     assessment_ciphertext = Column(LargeBinary, nullable=False)

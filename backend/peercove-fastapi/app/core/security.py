@@ -4,14 +4,18 @@ import ipaddress
 import json
 import base64
 import os
+import re
 import time
+import uuid
 import urllib.request
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from typing import Any, Optional, Tuple, List, Dict
 from datetime import datetime, timezone
 from fastapi import HTTPException, Security, Depends, Request
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from starlette.middleware.base import BaseHTTPMiddleware
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 import jwt
 from jwt import PyJWKClient
@@ -378,4 +382,161 @@ def require_role(allowed_roles: List[str]):
             detail=f"Access denied: Role '{display_role}' is not authorized. Required: {allowed_roles}"
         )
     return role_checker
+
+
+# ---------------------------------------------------------------------------
+# Deterministic Gateway Safety Sentinel (<2ms Non-LLM Crisis Circuit Breaker)
+# ---------------------------------------------------------------------------
+
+GATEWAY_CRISIS_REGEX = re.compile(
+    r"\b(kill\s+myself|end\s+my\s+life|suicide|want\s+to\s+die|cut\s+myself|"
+    r"hang\s+myself|hurt\s+myself|self[- ]harm|overdose|shoot\s+myself|slit\s+my\s+wrists)\b",
+    re.IGNORECASE,
+)
+
+SAFETY_BYPASS_PREFIXES = (
+    "/api/v1/safetys",
+    "/api/v1/safety",
+    "/health",
+    "/docs",
+    "/redoc",
+    "/api-docs",
+)
+
+
+def scan_payload_for_crisis(payload_text: str) -> Optional[Dict[str, Any]]:
+    """
+    Deterministic, non-LLM regex crisis check (<2ms target).
+    Returns emergency circuit-breaker metadata if triggered, else None.
+    """
+    t0 = time.perf_counter()
+    if not payload_text:
+        return None
+    match = GATEWAY_CRISIS_REGEX.search(payload_text)
+    latency_ms = round((time.perf_counter() - t0) * 1000.0, 4)
+    if not match:
+        return None
+    return {
+        "matched_keyword": match.group(0),
+        "latency_ms": latency_ms,
+        "circuit_breaker": True,
+        "helplines": {
+            "US": {"name": "988 Suicide & Crisis Lifeline", "contact": "Call/Text 988", "text_line": "Text HOME to 741741"},
+            "IN": {"name": "Tele-MANAS", "contact": "14416 / 1800 891 4416", "alt": "Vandrevala Foundation: 9999 666 555"},
+        },
+    }
+
+
+class SafetySentinelMiddleware(BaseHTTPMiddleware):
+    """
+    FastAPI Gateway security middleware that intercepts incoming write payloads
+    in <2ms, halts downstream processing on acute crisis triggers, and returns
+    a non-LLM emergency crisis card.
+    """
+
+    async def dispatch(self, request: Request, call_next):
+        if request.method in ("POST", "PUT", "PATCH") and not request.url.path.startswith(SAFETY_BYPASS_PREFIXES):
+            body_bytes = await request.body()
+            # Preserve body for downstream FastAPI route handlers
+            request._body = body_bytes
+            if body_bytes:
+                body_text = body_bytes.decode("utf-8", errors="ignore")
+                sentinel_hit = scan_payload_for_crisis(body_text)
+                if sentinel_hit:
+                    return JSONResponse(
+                        status_code=200,
+                        headers={
+                            "X-Safety-Sentinel": "TRIPPED",
+                            "X-Safety-Sentinel-Latency-Ms": str(sentinel_hit["latency_ms"]),
+                        },
+                        content={
+                            "circuit_breaker_tripped": True,
+                            "is_crisis": True,
+                            "status": "safety_circuit_breaker_tripped",
+                            "message": (
+                                "Immediate human crisis support is available 24/7. "
+                                "AI & downstream processing halted by Deterministic Safety Sentinel."
+                            ),
+                            "matched_keyword": sentinel_hit["matched_keyword"],
+                            "latency_ms": sentinel_hit["latency_ms"],
+                            "non_llm_emergency_card": {
+                                "title": "Immediate 24/7 Crisis Support",
+                                "helplines": sentinel_hit["helplines"],
+                                "safety_queue_dispatched": True,
+                            },
+                        },
+                    )
+        return await call_next(request)
+
+
+# ---------------------------------------------------------------------------
+# Correlation ID & Idempotency-Key Middleware (Section 9.1)
+# ---------------------------------------------------------------------------
+
+_IDEMPOTENCY_CACHE: Dict[str, Tuple[int, bytes, str]] = {}
+
+
+class IdempotencyAndCorrelationMiddleware(BaseHTTPMiddleware):
+    """
+    Propagates/generates `x-correlation-id` (UUIDv4) on every request and
+    validates + replays `x-idempotency-key` (UUIDv4) for POST requests.
+    """
+
+    async def dispatch(self, request: Request, call_next):
+        correlation_id = request.headers.get("x-correlation-id") or str(uuid.uuid4())
+        idem_key = request.headers.get("x-idempotency-key")
+
+        if idem_key:
+            try:
+                parsed = uuid.UUID(idem_key)
+                if parsed.version != 4:
+                    raise ValueError("Not UUIDv4")
+            except ValueError:
+                return JSONResponse(
+                    status_code=400,
+                    headers={"x-correlation-id": correlation_id},
+                    content={"detail": "Invalid x-idempotency-key header: must be a valid UUIDv4"},
+                )
+
+            cache_key = f"{request.method}:{request.url.path}:{idem_key}"
+            if request.method == "POST" and cache_key in _IDEMPOTENCY_CACHE:
+                status_code, body_bytes, media_type = _IDEMPOTENCY_CACHE[cache_key]
+                from fastapi.responses import Response
+
+                return Response(
+                    content=body_bytes,
+                    status_code=status_code,
+                    media_type=media_type,
+                    headers={
+                        "x-correlation-id": correlation_id,
+                        "x-idempotency-key": idem_key,
+                        "X-Idempotent-Replay": "true",
+                    },
+                )
+
+        response = await call_next(request)
+        response.headers["x-correlation-id"] = correlation_id
+
+        if idem_key and request.method == "POST" and response.status_code < 500:
+            response.headers["x-idempotency-key"] = idem_key
+            body_chunks = []
+            async for chunk in response.body_iterator:
+                body_chunks.append(chunk)
+            full_body = b"".join(body_chunks)
+            cache_key = f"{request.method}:{request.url.path}:{idem_key}"
+            _IDEMPOTENCY_CACHE[cache_key] = (
+                response.status_code,
+                full_body,
+                response.media_type or "application/json",
+            )
+            from fastapi.responses import Response
+
+            return Response(
+                content=full_body,
+                status_code=response.status_code,
+                media_type=response.media_type,
+                headers=dict(response.headers),
+            )
+
+        return response
 

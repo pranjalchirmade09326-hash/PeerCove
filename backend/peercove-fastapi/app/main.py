@@ -7,8 +7,9 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from app.core.config import settings
 from app.core.init_db import init_and_seed_db
 from app.core.database import AsyncSessionLocal
+from app.core.security import IdempotencyAndCorrelationMiddleware, SafetySentinelMiddleware
 from app.services.peer_service import PeerService
-from app.routers import health, dashboards, member, wellbeing, intakes, peer, operations, admins, supervisors, safetys, mcp, workflows, companion, orchestration
+from app.routers import health, dashboards, member, wellbeing, intakes, peer, operations, admins, supervisors, safetys, mcp, workflows, companion, orchestration, clinical
 
 sweeper_logger = logging.getLogger("peercove.sweeper")
 
@@ -64,6 +65,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(SafetySentinelMiddleware)
+app.add_middleware(IdempotencyAndCorrelationMiddleware)
 
 # Routers
 app.include_router(health.router)
@@ -78,6 +81,7 @@ app.include_router(supervisors.router)
 app.include_router(safetys.router)
 app.include_router(safetys.safety_alias_router)
 app.include_router(mcp.router)
+app.include_router(clinical.router)
 app.include_router(workflows.router)
 app.include_router(companion.router)
 app.include_router(orchestration.router)

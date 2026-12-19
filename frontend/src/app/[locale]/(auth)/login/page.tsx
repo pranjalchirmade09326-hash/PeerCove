@@ -246,7 +246,7 @@ export default function LoginPage() {
                 </>
               ) : (
                 <span className="flex items-center justify-center gap-1.5">
-                  Sign In to {activeConfig.title}
+                  Sign In
                   <ArrowRight className="size-4" />
                 </span>
               )}

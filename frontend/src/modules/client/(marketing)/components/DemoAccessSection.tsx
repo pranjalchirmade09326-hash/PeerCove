@@ -217,7 +217,7 @@ export default function DemoAccessSection() {
           viewport={{ once: true }}
           className="flex flex-col items-center justify-center gap-4 sm:flex-row"
         >
-          <Link href="/demo-login">
+          <Link href="/login">
             <Button
               size="lg"
               className="rounded-full bg-primary px-8 text-primary-foreground hover:bg-primary/90"

@@ -36,12 +36,14 @@ import { MemberMoodView } from "@/modules/client/peercove/member/components/Memb
 import { MemberJournalView } from "@/modules/client/peercove/member/components/MemberJournalView";
 import { MemberGoalsView } from "@/modules/client/peercove/member/components/MemberGoalsView";
 import { ListenerDashboardView } from "@/modules/client/peercove/listener/components/ListenerDashboardView";
+import { UnifiedListenerWorkspace } from "@/modules/client/peercove/listener/components/UnifiedListenerWorkspace";
 import { ListenerConsultationsView } from "@/modules/client/peercove/listener/components/ListenerConsultationsView";
 import { ListenerMembersView } from "@/modules/client/peercove/listener/components/ListenerMembersView";
 import { ListenerProfileView } from "@/modules/client/peercove/listener/components/ListenerProfileView";
 import { AdminDashboardView } from "@/modules/client/peercove/admin/components/AdminDashboardView";
 import { SupervisorDashboardView } from "@/modules/client/peercove/supervisor/components/SupervisorDashboardView";
 import { SafetyOperationsDashboardView } from "@/modules/client/peercove/safety/components/SafetyOperationsDashboardView";
+import { ClinicalDashboardView } from "@/modules/client/peercove/clinical/components/ClinicalDashboardView";
 
 function DemoBanner({ live }: { live?: boolean }) {
   return null;
@@ -499,10 +501,12 @@ export function PeerCoveRoleDashboard({
   roleId,
   live,
   overviewData,
+  activeRoleCode,
 }: {
   roleId: string;
   live?: LiveDashboardData | null;
   overviewData?: any;
+  activeRoleCode?: string | null;
 }) {
   const role = getDashboardRole(roleId);
   if (!role) notFound();
@@ -524,7 +528,11 @@ export function PeerCoveRoleDashboard({
   }
 
   if (role.id === "listener") {
-    return <ListenerDashboard role={role} live={live} />;
+    return (
+      <RoleWorkspaceLayout role={role} activeSectionId="overview" live={live}>
+        <UnifiedListenerWorkspace listenerRole={role} activeRoleCode={activeRoleCode} />
+      </RoleWorkspaceLayout>
+    );
   }
 
   if (role.id === "platform-administrator") {
@@ -537,6 +545,18 @@ export function PeerCoveRoleDashboard({
 
   if (role.id === "safety-operations") {
     return <SafetyDashboard role={role} live={live} />;
+  }
+
+  if (
+    role.id === "counsellor" ||
+    role.id === "clinical-psychologist" ||
+    role.id === "psychiatrist"
+  ) {
+    return (
+      <RoleWorkspaceLayout role={role} activeSectionId="overview" live={live}>
+        <ClinicalDashboardView role={role} />
+      </RoleWorkspaceLayout>
+    );
   }
 
   return <GenericRoleDashboard role={role} live={live} />;

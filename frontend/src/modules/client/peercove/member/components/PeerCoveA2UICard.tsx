@@ -334,7 +334,7 @@ function A2UISurfaceBridge({
   return (
     <A2UIRenderer
       surfaceId={surfaceId}
-      className="w-full text-xs sm:text-sm"
+      className="w-full max-w-full text-xs sm:text-sm [&_.a2ui-row]:flex-wrap [&_.a2ui-row]:gap-2"
     />
   );
 }
@@ -361,7 +361,7 @@ export function PeerCoveA2UICard({ surface, onAction }: PeerCoveA2UICardProps) {
       data-a2ui-surface-id={effectiveSurfaceId}
       data-a2ui-card-type={surface.cardType}
       data-a2ui-renderer="a2ui-react-v0_8"
-      className={`mt-3 rounded-2xl border p-3 shadow-xs ${
+      className={`mt-3 w-full max-w-full overflow-x-auto rounded-2xl border p-2.5 sm:p-3 shadow-xs ${
         isCrisis
           ? "border-rose-500/40 bg-rose-500/5"
           : "border-emerald-500/25 bg-background/80"

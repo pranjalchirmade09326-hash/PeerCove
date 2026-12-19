@@ -7,6 +7,7 @@ from app.core.database import Base
 
 class MoodEntry(Base):
     __tablename__ = "mood_entries"
+    __table_args__ = {"schema": "wellbeing"}
     
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     member_id = Column(Text, ForeignKey("app_principals.user_id"), nullable=False)
@@ -21,6 +22,7 @@ class MoodEntry(Base):
 
 class JournalEntry(Base):
     __tablename__ = "journal_entries"
+    __table_args__ = {"schema": "wellbeing"}
     
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     member_id = Column(Text, ForeignKey("app_principals.user_id"), nullable=False)
@@ -34,6 +36,7 @@ class JournalEntry(Base):
 
 class WellbeingGoal(Base):
     __tablename__ = "wellbeing_goals"
+    __table_args__ = {"schema": "wellbeing"}
     
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     member_id = Column(Text, ForeignKey("app_principals.user_id"), nullable=False)
@@ -50,9 +53,10 @@ class WellbeingGoal(Base):
 
 class GoalCheckin(Base):
     __tablename__ = "goal_checkins"
+    __table_args__ = {"schema": "wellbeing"}
     
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    goal_id = Column(UUID(as_uuid=True), ForeignKey("wellbeing_goals.id"), nullable=False)
+    goal_id = Column(UUID(as_uuid=True), ForeignKey("wellbeing.wellbeing_goals.id"), nullable=False)
     checkin_at = Column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
     status = Column(Text, nullable=False)
     note_ciphertext = Column(LargeBinary, nullable=True)
@@ -62,6 +66,7 @@ class GoalCheckin(Base):
 
 class WellbeingSession(Base):
     __tablename__ = "wellbeing_sessions"
+    __table_args__ = {"schema": "wellbeing"}
     
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     member_id = Column(Text, ForeignKey("app_principals.user_id"), nullable=False)
@@ -72,6 +77,7 @@ class WellbeingSession(Base):
 
 class WellbeingReflection(Base):
     __tablename__ = "wellbeing_reflections"
+    __table_args__ = {"schema": "wellbeing"}
     
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     member_id = Column(Text, ForeignKey("app_principals.user_id"), nullable=False)
@@ -84,6 +90,7 @@ class WellbeingReflection(Base):
 
 class CompanionThread(Base):
     __tablename__ = "companion_threads"
+    __table_args__ = {"schema": "wellbeing"}
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     member_id = Column(Text, ForeignKey("app_principals.user_id"), nullable=False)
@@ -100,9 +107,10 @@ class CompanionThread(Base):
 
 class CompanionMessage(Base):
     __tablename__ = "companion_messages"
+    __table_args__ = {"schema": "wellbeing"}
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    thread_id = Column(UUID(as_uuid=True), ForeignKey("companion_threads.id", ondelete="CASCADE"), nullable=False)
+    thread_id = Column(UUID(as_uuid=True), ForeignKey("wellbeing.companion_threads.id", ondelete="CASCADE"), nullable=False)
     member_id = Column(Text, ForeignKey("app_principals.user_id"), nullable=False)
     role = Column(Text, nullable=False)  # "user" | "assistant"
     content_ciphertext = Column(LargeBinary, nullable=False)
@@ -118,6 +126,7 @@ class CompanionMessage(Base):
 
 class AgentExecution(Base):
     __tablename__ = "agent_executions"
+    __table_args__ = {"schema": "wellbeing"}
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     session_id = Column(Text, nullable=False, index=True)
@@ -138,6 +147,7 @@ class AgentExecution(Base):
 
 class McpToolInvocation(Base):
     __tablename__ = "mcp_tool_invocations"
+    __table_args__ = {"schema": "wellbeing"}
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tool_name = Column(Text, nullable=False, index=True)
@@ -153,6 +163,7 @@ class McpToolInvocation(Base):
 
 class AgentCheckpoint(Base):
     __tablename__ = "agent_checkpoints"
+    __table_args__ = {"schema": "wellbeing"}
 
     thread_id = Column(Text, primary_key=True)
     member_id = Column(Text, default="member-sanctuary", nullable=False, index=True)

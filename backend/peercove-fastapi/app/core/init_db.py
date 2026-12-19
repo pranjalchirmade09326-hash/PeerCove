@@ -27,18 +27,68 @@ from app.models.operations import (
 from app.models.admin import AdminDB, AdminStatsDB, AdminRoleEnum
 from app.models.supervisor import SupervisorDB, SupervisorStatsDB
 from app.models.safety import SafetyDB, SafetyStatsDB, SafetyStatusEnum
+from app.models.clinical import (
+    Patient,
+    Practitioner,
+    ClinicalEpisode,
+    ClinicalEncounter,
+    ClinicalCondition,
+    ClinicalAssessment,
+    ClinicalNote,
+    ClinicalAmendment,
+    CarePlan,
+    MedicationRequest,
+)
 from datetime import datetime, timezone, timedelta
 import uuid
 
 async def init_and_seed_db():
     try:
-        # 1. Create tables if they do not exist
+        # 1. Create PostgreSQL domain schemas & tables if they do not exist
         async with engine.begin() as conn:
+            if conn.dialect.name == "postgresql":
+                await conn.execute(text("CREATE SCHEMA IF NOT EXISTS peer_support"))
+                await conn.execute(text("CREATE SCHEMA IF NOT EXISTS wellbeing"))
+                await conn.execute(text("CREATE SCHEMA IF NOT EXISTS clinical"))
             await conn.run_sync(Base.metadata.create_all)
             # Idempotent Workflow D column migrations for existing tables
-            await conn.execute(text("ALTER TABLE listener_profiles ADD COLUMN IF NOT EXISTS cooldown_until TIMESTAMPTZ"))
-            await conn.execute(text("ALTER TABLE listener_match_requests ADD COLUMN IF NOT EXISTS consent_share_intake BOOLEAN NOT NULL DEFAULT FALSE"))
-            await conn.execute(text("ALTER TABLE listener_match_requests ADD COLUMN IF NOT EXISTS intake_context_snapshot JSONB"))
+            await conn.execute(text("ALTER TABLE peer_support.listener_profiles ADD COLUMN IF NOT EXISTS cooldown_until TIMESTAMPTZ"))
+            await conn.execute(text("ALTER TABLE peer_support.listener_match_requests ADD COLUMN IF NOT EXISTS consent_share_intake BOOLEAN NOT NULL DEFAULT FALSE"))
+            await conn.execute(text("ALTER TABLE peer_support.listener_match_requests ADD COLUMN IF NOT EXISTS intake_context_snapshot JSONB"))
+
+            # Tier 3 Clinical Note Immutability Trigger (PostgreSQL)
+            if conn.dialect.name == "postgresql":
+                await conn.execute(text("""
+                    CREATE OR REPLACE FUNCTION prevent_signed_clinical_note_mutation()
+                    RETURNS TRIGGER AS $$
+                    BEGIN
+                        IF TG_OP = 'DELETE' THEN
+                            IF OLD.status IN ('SIGNED', 'AMENDED') THEN
+                                RAISE EXCEPTION 'Immutable clinical note: cannot delete % record', OLD.status;
+                            END IF;
+                            RETURN OLD;
+                        END IF;
+                        IF TG_OP = 'UPDATE' AND OLD.status IN ('SIGNED', 'AMENDED') THEN
+                            IF NEW.content_ciphertext IS DISTINCT FROM OLD.content_ciphertext
+                               OR NEW.note_format IS DISTINCT FROM OLD.note_format
+                               OR NEW.signed_at IS DISTINCT FROM OLD.signed_at
+                               OR NEW.signed_by_user_id IS DISTINCT FROM OLD.signed_by_user_id THEN
+                                RAISE EXCEPTION 'Immutable clinical note: cannot modify % record directly; append to clinical_amendments', OLD.status;
+                            END IF;
+                            IF NOT (OLD.status = 'SIGNED' AND NEW.status = 'AMENDED') AND NEW.status IS DISTINCT FROM OLD.status THEN
+                                RAISE EXCEPTION 'Invalid status transition on signed clinical note: % -> %', OLD.status, NEW.status;
+                            END IF;
+                        END IF;
+                        RETURN NEW;
+                    END;
+                    $$ LANGUAGE plpgsql;
+                """))
+                await conn.execute(text("DROP TRIGGER IF EXISTS trg_clinical_notes_immutable ON clinical.clinical_notes;"))
+                await conn.execute(text("""
+                    CREATE TRIGGER trg_clinical_notes_immutable
+                    BEFORE UPDATE OR DELETE ON clinical.clinical_notes
+                    FOR EACH ROW EXECUTE FUNCTION prevent_signed_clinical_note_mutation();
+                """))
 
         # 2. Seed default data if empty
         async with AsyncSessionLocal() as db:
@@ -448,6 +498,87 @@ async def init_and_seed_db():
                     followup_state="scheduled",
                 )
                 db.add(followup1)
+
+            # Seed Tier 3 Clinical Practitioners & Patient idempotently
+            existing_practitioner = await db.execute(select(Practitioner).limit(1))
+            if not existing_practitioner.scalars().first():
+                clinical_principals = [
+                    ("usr-demo-counsellor-01", "counsellor"),
+                    ("usr-demo-psychologist-01", "clinical_psychologist"),
+                    ("usr-demo-psychiatrist-01", "psychiatrist"),
+                ]
+                for uid, role_code in clinical_principals:
+                    existing_u = await db.execute(select(AppPrincipal).where(AppPrincipal.user_id == uid))
+                    if not existing_u.scalars().first():
+                        db.add(AppPrincipal(user_id=uid, account_state="active"))
+                        db.add(RoleAssignment(id=uuid.uuid4(), user_id=uid, role_code=role_code, scope_type="platform"))
+
+                p_counsellor = Practitioner(
+                    id=uuid.uuid4(),
+                    user_id="usr-demo-counsellor-01",
+                    display_name="Dr. Maya Verma",
+                    role_code="counsellor",
+                    specialty="CBT & Stress Counselling",
+                    license_number="COUN-IN-4821",
+                    licensing_state="MH",
+                    is_verified=True,
+                )
+                p_psychologist = Practitioner(
+                    id=uuid.uuid4(),
+                    user_id="usr-demo-psychologist-01",
+                    display_name="Dr. Elena Brooks",
+                    role_code="clinical_psychologist",
+                    specialty="Clinical Psychology & Trauma",
+                    license_number="PSY-CA-9931",
+                    licensing_state="CA",
+                    is_verified=True,
+                )
+                p_psychiatrist = Practitioner(
+                    id=uuid.uuid4(),
+                    user_id="usr-demo-psychiatrist-01",
+                    display_name="Dr. Kabir Malhotra",
+                    role_code="psychiatrist",
+                    specialty="Adult Psychiatry & Psychopharmacology",
+                    license_number="MD-DL-7742",
+                    licensing_state="DL",
+                    is_verified=True,
+                )
+                db.add_all([p_counsellor, p_psychologist, p_psychiatrist])
+
+                existing_patient = await db.execute(select(Patient).where(Patient.member_id == "usr-demo-member-01"))
+                patient = existing_patient.scalars().first()
+                if not patient:
+                    patient = Patient(
+                        id=uuid.uuid4(),
+                        member_id="usr-demo-member-01",
+                        full_name="Mira Sol",
+                        jurisdiction_state="MH",
+                        clinical_consent_granted=True,
+                    )
+                    db.add(patient)
+                await db.flush()
+
+                ep = ClinicalEpisode(
+                    id=uuid.uuid4(),
+                    patient_id=patient.id,
+                    primary_practitioner_id=p_psychologist.id,
+                    title="Anxiety & Sleep Stabilization Episode",
+                    status="active",
+                )
+                db.add(ep)
+                await db.flush()
+
+                enc = ClinicalEncounter(
+                    id=uuid.uuid4(),
+                    episode_id=ep.id,
+                    patient_id=patient.id,
+                    practitioner_id=p_psychologist.id,
+                    encounter_type="teletherapy_video",
+                    status="in-progress",
+                    livekit_room_name="clinical-room-demo-01",
+                    duration_minutes=45,
+                )
+                db.add(enc)
 
             await db.commit()
             print("PeerCove PostgreSQL successfully initialized & seeded!")

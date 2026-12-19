@@ -37,8 +37,8 @@ const PeerCoveLayout = async ({ children }: { children: React.ReactNode }) => {
       <PeerCoveSidebar user={user} />
       <SidebarInset className="min-w-0 h-dvh overflow-hidden">
         <AppNavbar user={user} apps={apps} />
-        <main className="flex-1 min-h-0 overflow-y-auto mx-auto px-4 pb-4 max-w-[110rem] space-y-6 w-full">
-          <div className="w-full">{children}</div>
+        <main className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden mx-auto px-2.5 sm:px-4 pb-4 max-w-[110rem] space-y-4 sm:space-y-6 w-full">
+          <div className="w-full min-w-0">{children}</div>
         </main>
       </SidebarInset>
     </SidebarProvider>

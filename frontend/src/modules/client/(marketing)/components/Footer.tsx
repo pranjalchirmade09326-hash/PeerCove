@@ -17,17 +17,17 @@ import { AppLogo } from "@/modules/client/shared/components/AppLogo";
 const platformLinks = [
   { label: "Safety & Support", href: "/#support" },
   { label: "How It Works", href: "/how-it-works" },
-  { label: "Demo Workspaces", href: "/demo-login" },
+  { label: "Demo Workspaces", href: "/login" },
   { label: "Sign In", href: "/login" },
   { label: "Get Started", href: "/signup" },
 ] as const;
 
 const workspaceLinks = [
-  { label: "Member Space", href: "/demo-login" },
-  { label: "Peer Listener", href: "/demo-login" },
-  { label: "Listener Supervisor", href: "/demo-login" },
-  { label: "Safety Operations", href: "/demo-login" },
-  { label: "Platform Admin", href: "/demo-login" },
+  { label: "Member Space", href: "/login" },
+  { label: "Peer Listener", href: "/login" },
+  { label: "Listener Supervisor", href: "/login" },
+  { label: "Safety Operations", href: "/login" },
+  { label: "Platform Admin", href: "/login" },
 ] as const;
 
 const trustLinks = [

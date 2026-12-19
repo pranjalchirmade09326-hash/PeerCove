@@ -71,7 +71,7 @@ export default function Hero({ session }: { session: AuthResponse | null }) {
                 >
                   Sign in
                 </OAuthPkceButton>
-                <Link href="/demo-login">
+                <Link href="/login">
                   <Button
                     variant="ghost"
                     size="lg"

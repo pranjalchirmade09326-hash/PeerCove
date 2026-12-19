@@ -43,7 +43,7 @@ def test_live_mcp_tools_catalog_returns_12_tools(client):
     res = client.get("/mcp/tools")
     assert res.status_code == 200
     tools = res.json()
-    assert len(tools) == 12
+    assert len(tools) == 13
     names = {t["name"] for t in tools}
     assert {
         "record_intake_response",
@@ -53,6 +53,7 @@ def test_live_mcp_tools_catalog_returns_12_tools(client):
         "request_listener_match",
         "poll_assignment_status",
         "query_provider_availability",
+        "find_verified_therapists",
         "reserve_session_slot",
         "dispatch_booking_confirmation",
         "trigger_crisis_escalation",

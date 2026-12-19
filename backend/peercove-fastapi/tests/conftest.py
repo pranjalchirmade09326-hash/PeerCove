@@ -109,7 +109,7 @@ asyncio.gather = _trampoline_gather
 from app.main import app
 from app.core.database import Base, get_db
 from app.core.security import get_current_user_id
-from app.models.member import AppPrincipal, MemberProfile, MemberPreference, RoleAssignment
+from app.models.member import AppPrincipal, MemberProfile, MemberPreference, RoleAssignment, ConsentRecord
 from app.models.peer import (
     ListenerProfile,
     ListenerAvailability,
@@ -140,6 +140,18 @@ from app.models.wellbeing import (
     AgentCheckpoint,
     McpToolInvocation,
 )
+from app.models.clinical import (
+    Patient,
+    Practitioner,
+    ClinicalEpisode,
+    ClinicalEncounter,
+    ClinicalCondition,
+    ClinicalAssessment,
+    ClinicalNote,
+    ClinicalAmendment,
+    CarePlan,
+    MedicationRequest,
+)
 
 # 1. LIFESPAN MOCKING: Disable init_and_seed_db during testing to run completely offline
 @asynccontextmanager
@@ -155,6 +167,13 @@ test_engine = create_engine(
     connect_args={"check_same_thread": False},
     poolclass=StaticPool,
     echo=False,
+    execution_options={
+        "schema_translate_map": {
+            "peer_support": None,
+            "wellbeing": None,
+            "clinical": None,
+        }
+    },
 )
 
 tables_to_create = [
@@ -162,6 +181,7 @@ tables_to_create = [
     MemberProfile.__table__,
     MemberPreference.__table__,
     RoleAssignment.__table__,
+    ConsentRecord.__table__,
     ListenerProfile.__table__,
     ListenerAvailability.__table__,
     ListenerMatchRequest.__table__,
@@ -188,6 +208,16 @@ tables_to_create = [
     AgentExecution.__table__,
     AgentCheckpoint.__table__,
     McpToolInvocation.__table__,
+    Patient.__table__,
+    Practitioner.__table__,
+    ClinicalEpisode.__table__,
+    ClinicalEncounter.__table__,
+    ClinicalCondition.__table__,
+    ClinicalAssessment.__table__,
+    ClinicalNote.__table__,
+    ClinicalAmendment.__table__,
+    CarePlan.__table__,
+    MedicationRequest.__table__,
 ]
 Base.metadata.create_all(bind=test_engine, tables=tables_to_create)
 TestSessionLocal = sessionmaker(bind=test_engine, expire_on_commit=False)

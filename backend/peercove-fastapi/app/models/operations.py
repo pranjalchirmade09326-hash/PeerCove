@@ -38,7 +38,7 @@ class ListenerTrainingRecord(Base):
     __tablename__ = "listener_training_records"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    listener_id = Column(UUID(as_uuid=True), ForeignKey("listener_profiles.id"), nullable=False)
+    listener_id = Column(UUID(as_uuid=True), ForeignKey("peer_support.listener_profiles.id"), nullable=False)
     module_code = Column(Text, nullable=False)
     module_version = Column(Text, nullable=False)
     completion_state = Column(Text, nullable=False)
@@ -50,7 +50,7 @@ class ListenerSupervisorAssignment(Base):
     __tablename__ = "listener_supervisor_assignments"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    listener_id = Column(UUID(as_uuid=True), ForeignKey("listener_profiles.id"), nullable=False)
+    listener_id = Column(UUID(as_uuid=True), ForeignKey("peer_support.listener_profiles.id"), nullable=False)
     supervisor_user_id = Column(Text, nullable=False)
     assignment_state = Column(Text, default="active", nullable=False)
     assigned_by_user_id = Column(Text, nullable=False)

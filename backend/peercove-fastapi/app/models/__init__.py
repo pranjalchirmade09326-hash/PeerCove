@@ -13,6 +13,18 @@ from app.models.wellbeing import (
 )
 from app.models.intake import IntakeSession, IntakeResponse, SupportRecommendation, WellbeingSummary
 from app.models.peer import ListenerProfile, ListenerAvailability, ListenerMatchRequest, ListenerMatch, PeerConversation, PeerMessage, PeerSoapRecord
+from app.models.clinical import (
+    Patient,
+    Practitioner,
+    ClinicalEpisode,
+    ClinicalEncounter,
+    ClinicalCondition,
+    ClinicalAssessment,
+    ClinicalNote,
+    ClinicalAmendment,
+    CarePlan,
+    MedicationRequest,
+)
 from app.models.operations import (
     PrivacyRequest,
     AuditEvent,

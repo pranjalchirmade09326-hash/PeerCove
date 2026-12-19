@@ -118,6 +118,12 @@ MCP_TOOL_CATALOG: List[McpToolDefinition] = [
         parameters={"channel": "string", "date": "string (optional)"},
     ),
     McpToolDefinition(
+        name="find_verified_therapists",
+        suite="Scheduling MCP",
+        description="Query verified Tier 3 clinicians (counsellors, clinical psychologists, psychiatrists) by specialty and licensing state.",
+        parameters={"specialty": "string (optional)", "licensing_state": "string (optional)"},
+    ),
+    McpToolDefinition(
         name="reserve_session_slot",
         suite="Scheduling MCP",
         description="Reserve a Peer Listening Room slot idempotently.",
@@ -419,6 +425,20 @@ async def call_mcp_tool(
             "slots": formatted_slots,
             "channels": ["video", "voice", "text"],
             "peer_listener_only": True,
+        }
+
+    elif payload.tool_name == "find_verified_therapists":
+        from app.services.clinical_service import ClinicalService
+
+        specialty = args.get("specialty")
+        licensing_state = args.get("licensing_state")
+        therapists = await ClinicalService(db).list_practitioners(
+            specialty=str(specialty) if specialty else None,
+            licensing_state=str(licensing_state) if licensing_state else None,
+        )
+        result = {
+            "therapists": therapists,
+            "count": len(therapists),
         }
 
     elif payload.tool_name == "reserve_session_slot":
