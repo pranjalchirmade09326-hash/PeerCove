@@ -1,6 +1,7 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import field_validator
 from typing import List, Optional, Union
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 import os
 
 class Settings(BaseSettings):
@@ -23,9 +24,13 @@ class Settings(BaseSettings):
             url = url.replace("postgres://", "postgresql+asyncpg://", 1)
         elif url.startswith("postgresql://") and not url.startswith("postgresql+asyncpg://"):
             url = url.replace("postgresql://", "postgresql+asyncpg://", 1)
-        # Map sslmode query parameter to ssl for asyncpg
+        # Map sslmode query parameter to ssl for asyncpg and strip unsupported channel_binding
         if "sslmode=require" in url:
             url = url.replace("sslmode=require", "ssl=require")
+        if "channel_binding=" in url:
+            parsed = urlparse(url)
+            filtered_qs = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k != "channel_binding"]
+            url = urlunparse(parsed._replace(query=urlencode(filtered_qs)))
         return url
     
     # AES-256-GCM Envelope Encryption (32-byte base64 key)
