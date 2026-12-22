@@ -1,9 +1,14 @@
-from typing import Dict, Any
+import re
+from typing import Any, Dict, List
+
 from src.state import MindSpaceAgentState
 from src.user_context import state_bus_store
-from src.nodes.llm_client import invoke_gemini_chat
+from src.nodes.llm_client import _detect_language, invoke_gemini_chat
 from src.tools.mcp_client import MindSpaceMCPClient
 from src.observability.tracer import trace_agent_execution
+from src.observability.redactor import PIIRedactor
+
+_HAS_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
 
 COMPANION_PROMPT = """
 You are the PeerCove AI Sanctuary Companion — a grounding, emotionally perceptive, and versatile companion for wellbeing and mental clarity.
@@ -32,32 +37,97 @@ Key Responsibilities:
    - Provide non-judgmental space and non-clinical grounding. Do not diagnose or prescribe medications.
 """
 
-@trace_agent_execution("companion")
-def companion_node(state: MindSpaceAgentState) -> Dict[str, Any]:
-    messages = state.get("messages", [])
-    last_user_msg = ""
+
+def _extract_last_user_msg(messages: Any) -> str:
+    if not isinstance(messages, (list, tuple)):
+        return ""
     for m in reversed(messages):
+        if not isinstance(m, dict):
+            continue
         if m.get("role") == "user":
-            last_user_msg = str(m.get("content", ""))
-            break
+            raw_content = m.get("content")
+            if isinstance(raw_content, str) and raw_content.strip():
+                return raw_content.strip()
+    return ""
 
-    if last_user_msg and state.get("session_id"):
-        mcp_args: Dict[str, Any] = {
-            "intake_id": state.get("session_id"),
-            "question_id": f"companion-{len(messages)}",
-            "response": last_user_msg[:500],
-        }
-        if state.get("member_id"):
-            mcp_args["member_id"] = state.get("member_id")
-        MindSpaceMCPClient(timeout_seconds=0.8, max_retries=0).call_core_mcp_sync(
-            "record_intake_response",
-            mcp_args,
-            auth_token=state.get("auth_token"),
+
+def _sanitize_messages_for_llm(messages: Any) -> List[Dict[str, Any]]:
+    if not isinstance(messages, (list, tuple)):
+        return []
+    sanitized: List[Dict[str, Any]] = []
+    for m in messages:
+        if not isinstance(m, dict):
+            continue
+        cleaned = dict(m)
+        if isinstance(cleaned.get("content"), str):
+            cleaned["content"] = PIIRedactor.redact_text(cleaned["content"])
+        sanitized.append(cleaned)
+    return sanitized
+
+
+def _build_deterministic_fallback(lang: str) -> str:
+    if lang == "hindi":
+        return (
+            "मैं आपके साथ हूँ। अभी एक धीमी 4-7-8 साँस लेने का अभ्यास करते हैं: "
+            "4 सेकंड तक साँस अंदर लें, 7 सेकंड रोकें, और 8 सेकंड में धीरे से छोड़ें — क्या आप साथ करना चाहेंगे?"
         )
+    if lang == "hinglish":
+        return (
+            "Main aapke saath hoon. Chaliye abhi ek gentle 4-7-8 breathing try karte hain: "
+            "4 second saans andar lein, 7 second hold karein, aur 8 second mein dheere se chhodein."
+        )
+    return (
+        "I am right here with you. Let us take a gentle moment together with 4-7-8 breathing: "
+        "inhale for 4 seconds, hold for 7 seconds, and exhale slowly for 8 seconds."
+    )
 
-    bus = state.get("user_state_bus") or {}
-    memories = state.get("behavioral_memories") or []
-    context_notes = []
+
+@trace_agent_execution("companion")
+def _companion_node_traced(state: MindSpaceAgentState) -> Dict[str, Any]:
+    safe_state = state if isinstance(state, dict) else {}
+    raw_messages = safe_state.get("messages")
+    raw_last_user = _extract_last_user_msg(raw_messages)
+    safe_last_user = PIIRedactor.redact_text(raw_last_user)
+    safe_messages = _sanitize_messages_for_llm(raw_messages)
+
+    raw_session_id = safe_state.get("session_id")
+    session_id = raw_session_id.strip() if isinstance(raw_session_id, str) and raw_session_id.strip() else None
+    raw_member_id = safe_state.get("member_id")
+    member_id = raw_member_id.strip() if isinstance(raw_member_id, str) and raw_member_id.strip() else None
+    raw_auth_token = safe_state.get("auth_token")
+    auth_token = raw_auth_token if isinstance(raw_auth_token, str) and raw_auth_token.strip() else None
+
+    if safe_last_user and session_id:
+        mcp_args: Dict[str, Any] = {
+            "intake_id": session_id,
+            "question_id": f"companion-{len(safe_messages)}",
+            "response": safe_last_user[:500],
+        }
+        if member_id:
+            mcp_args["member_id"] = member_id
+        try:
+            MindSpaceMCPClient(timeout_seconds=0.8, max_retries=0).call_core_mcp_sync(
+                "record_intake_response",
+                mcp_args,
+                auth_token=auth_token,
+            )
+        except Exception:
+            pass
+
+    raw_bus = safe_state.get("user_state_bus")
+    bus = raw_bus if isinstance(raw_bus, dict) else {}
+    raw_memories = safe_state.get("behavioral_memories")
+    memories = (
+        [
+            PIIRedactor.redact_text(str(item)[:120])
+            for item in list(raw_memories)[:3]
+            if item is not None and str(item).strip()
+        ]
+        if isinstance(raw_memories, (list, tuple))
+        else []
+    )
+
+    context_notes: List[str] = []
     if bus.get("acute_stress_flag"):
         context_notes.append(
             "Shared State Bus: acute_stress_flag=True — prioritize gentle pacing, validation, and 4-7-8 somatic grounding."
@@ -67,26 +137,42 @@ def companion_node(state: MindSpaceAgentState) -> Dict[str, Any]:
             "Shared State Bus: sleep_debt_flag=True — offer calm wind-down or rest-focused support."
         )
     if memories:
-        context_notes.append("Member preferences: " + "; ".join(memories[:3]))
+        context_notes.append("Member preferences: " + "; ".join(memories))
 
     effective_prompt = COMPANION_PROMPT
     if context_notes:
         effective_prompt += "\n\n[PHA Cross-Agent Context]\n" + "\n".join(context_notes)
 
     updated_bus = bus
-    if any(k in last_user_msg.lower() for k in ("4-7-8", "breathing", "grounding")):
+    if any(k in safe_last_user.lower() for k in ("4-7-8", "breathing", "grounding")):
         updated_bus = state_bus_store.update(
-            state.get("member_id", "anon-member"),
-            state.get("session_id", "default-session"),
+            member_id or "anon-member",
+            session_id or "default-session",
             {"preferred_grounding": "4-7-8 breathing"},
         ).model_dump()
 
-    reply = invoke_gemini_chat(
-        effective_prompt, messages, temperature=0.7, agent_name="companion"
-    )
+    lang = _detect_language(safe_last_user) if safe_last_user else "english"
+    reply = ""
+    try:
+        llm_out = invoke_gemini_chat(
+            effective_prompt, safe_messages, temperature=0.7, agent_name="companion"
+        )
+        if isinstance(llm_out, str) and llm_out.strip():
+            reply = PIIRedactor.redact_text(llm_out.strip())
+    except Exception:
+        reply = ""
+
+    if not reply or (lang == "hindi" and not _HAS_DEVANAGARI_RE.search(reply)):
+        reply = _build_deterministic_fallback(lang)
+
     return {
         "active_node": "companion",
         "user_state_bus": updated_bus,
         "messages": [{"role": "assistant", "content": reply}],
-        "next_node": "END"
+        "next_node": "END",
     }
+
+
+def companion_node(state: MindSpaceAgentState) -> Dict[str, Any]:
+    safe_state = state if isinstance(state, dict) else {}
+    return _companion_node_traced(safe_state)
