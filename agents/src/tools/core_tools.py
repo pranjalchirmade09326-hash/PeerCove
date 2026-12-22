@@ -7,6 +7,7 @@ import httpx
 from typing import Dict, Any, Optional, List
 
 from src.auth import _is_loopback_url, _normalize_http_url
+from src.observability.redactor import PIIRedactor
 
 CORE_API_URL = os.getenv("CORE_API_URL", "http://localhost:8080")
 CLIENT_TIMEOUT = httpx.Timeout(2.0, connect=0.8)
@@ -98,6 +99,7 @@ async def dispatch_peer_listener_match(
     token: Optional[str] = None
 ) -> Dict[str, Any]:
     """Requests a verified volunteer peer listener match via Engine 3."""
+    safe_topic = PIIRedactor.redact_text(topic)
     try:
         base_url = _core_api_base()
         async with httpx.AsyncClient(
@@ -109,15 +111,16 @@ async def dispatch_peer_listener_match(
                 headers=get_headers(token),
                 json={
                     "member_id": member_id,
-                    "support_topic": topic,
+                    "support_topic": safe_topic,
                     "preferred_channel": "text"
                 }
             )
-            if res.status_code == 200:
-                return res.json()
-            return {"status": "fallback", "listener_name": "Aarav Sharma (Verified Peer Listener)"}
+            if res.status_code in (200, 201):
+                data = res.json()
+                return data if isinstance(data, dict) else {"status": "unavailable", "listener_id": None, "listener_name": None, "matched": False}
+            return {"status": "unavailable", "listener_id": None, "listener_name": None, "matched": False}
     except Exception:
-        return {"status": "fallback", "listener_name": "Aarav Sharma (Verified Peer Listener)"}
+        return {"status": "unavailable", "listener_id": None, "listener_name": None, "matched": False}
 
 async def fetch_member_history(
     member_id: str,
